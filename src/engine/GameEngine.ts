@@ -116,6 +116,14 @@ export class GameEngine {
   // Interactive per-mode tutorial runtime (Stage 0)
   private tutorial: TutorialRuntime | null = null;
 
+  // Dramatic falling cinematic before showing match result modal
+  private pendingFinish: {
+    winner: PlayerRole;
+    reason: string;
+    fallenRole: PlayerRole;
+    timer: number;
+  } | null = null;
+
   // Match loop timers
   private rafId = 0;
   private lastTime = 0;
@@ -437,13 +445,28 @@ export class GameEngine {
     const wasStunned = pl.stunTimer > 0;
     pl.step = net.step;
     pl.alive = net.alive;
-    pl.character.root.visible = net.alive;
     pl.combo = net.combo;
     pl.weapon = net.weapon;
     pl.items = [...net.items];
     pl.stunTimer = net.stunned ? 0.3 : 0;
     pl.slowTimer = net.slowed ? 0.5 : 0;
     pl.smokeTimer = net.smoked ? 0.5 : 0;
+
+    if (net.falling && !pl.character.isFalling()) {
+      pl.character.startFall(pl.role === 'p2' ? 1 : -1);
+      this.sound.playFall();
+      this.particles?.spawnBurst(
+        pl.character.worldPos.clone().add(new THREE.Vector3(0, 1, 0)),
+        '#ef4444',
+        20,
+        6.0,
+        1.0
+      );
+      if (this.onlineCtx?.localRole === pl.role) {
+        this.shake1 = Math.max(this.shake1, 0.7);
+      }
+    }
+    pl.character.root.visible = net.alive || pl.character.isFalling();
 
     if (net.step !== prevStep) {
       const node = this.stairs.getNode(net.step);
@@ -683,6 +706,7 @@ export class GameEngine {
       p1: {
         step: p1.step,
         alive: p1.alive,
+        falling: p1.character.isFalling(),
         combo: p1.combo,
         stunned: p1.stunTimer > 0,
         slowed: p1.slowTimer > 0,
@@ -696,6 +720,7 @@ export class GameEngine {
       p2: {
         step: p2.step,
         alive: p2.alive,
+        falling: p2.character.isFalling(),
         combo: p2.combo,
         stunned: p2.stunTimer > 0,
         slowed: p2.slowTimer > 0,
@@ -902,21 +927,21 @@ export class GameEngine {
   // ==================== Player Actions ====================
 
   handleStepInput(role: PlayerRole, action: 'straight' | 'turn'): void {
-    if (!this.running || this.paused || !this.stairs || !this.stage || !this.stats) return;
+    if (!this.running || this.paused || this.pendingFinish || !this.stairs || !this.stage || !this.stats) return;
     const player = role === 'p1' ? this.p1 : this.p2;
     if (!player || !player.alive || player.isAI) return;
     this.executeStep(player, action);
   }
 
   handleAttackInput(role: PlayerRole): void {
-    if (!this.running || this.paused || !this.stage || !this.stats) return;
+    if (!this.running || this.paused || this.pendingFinish || !this.stage || !this.stats) return;
     const player = role === 'p1' ? this.p1 : this.p2;
     if (!player || !player.alive || player.isAI) return;
     this.fireWeapon(player);
   }
 
   handleSwitchWeapon(role: PlayerRole): void {
-    if (!this.running || this.paused) return;
+    if (!this.running || this.paused || this.pendingFinish) return;
     const player = role === 'p1' ? this.p1 : this.p2;
     if (!player || !player.alive || player.isAI) return;
     player.weapon = player.weapon === 'sling' ? 'piercing' : 'sling';
@@ -926,7 +951,7 @@ export class GameEngine {
   }
 
   handleUseItem(role: PlayerRole, slotIndex?: number): void {
-    if (!this.running || this.paused || !this.stage || !this.stats) return;
+    if (!this.running || this.paused || this.pendingFinish || !this.stage || !this.stats) return;
     const player = role === 'p1' ? this.p1 : this.p2;
     if (!player || !player.alive || player.isAI) return;
     this.useSabotageItem(player, slotIndex);
@@ -1245,15 +1270,52 @@ export class GameEngine {
   private updateGame(dt: number): void {
     if (!this.stage || !this.stats || !this.stairs || !this.sky || !this.p1 || !this.p2) return;
 
+    // 0. If a dramatic falling cinematic is in progress, let the fallen character tumble into the clouds!
+    if (this.pendingFinish) {
+      this.pendingFinish.timer -= dt;
+      this.p1.character.update(dt);
+      this.p2.character.update(dt);
+      this.particles?.update(dt);
+      this.stairs.update(dt, Math.max(this.p1.step, this.p2.step));
+      const anchorNode = this.stairs.getNode(
+        this.pendingFinish.fallenRole === 'p1' ? this.p1.step : this.p2.step
+      );
+      if (anchorNode) {
+        this.sky.update(dt, new THREE.Vector3(anchorNode.x, anchorNode.y, anchorNode.z));
+      }
+      this.updateCameras(dt);
+
+      this.hudEmitAccum += dt;
+      if (this.hudEmitAccum >= 0.05) {
+        this.hudEmitAccum = 0;
+        this.emitHud();
+        if (this.onlineCtx?.isHost) {
+          this.callbacks.onNetStateEmit?.(this.buildNetSnapshot());
+        }
+      }
+
+      if (this.pendingFinish.timer <= 0) {
+        const { winner, reason } = this.pendingFinish;
+        this.pendingFinish = null;
+        this.finishMatch(winner, reason);
+      }
+      return;
+    }
+
     this.elapsedSec += dt;
     if (this.bannerTimer > 0) {
       this.bannerTimer -= dt;
       if (this.bannerTimer <= 0) this.bannerText = null;
     }
 
-    // 1. Update Players & AI
+    // 1. Update Players & AI (keep updating falling eliminated AI so they visibly tumble into the clouds)
     for (const pl of [this.p1, this.p2]) {
-      if (!pl.alive) continue;
+      if (!pl.alive) {
+        if (pl.character.isFalling()) {
+          pl.character.update(dt);
+        }
+        continue;
+      }
       if (pl.stunTimer > 0) pl.stunTimer = Math.max(0, pl.stunTimer - dt);
       if (pl.slowTimer > 0) {
         pl.slowTimer = Math.max(0, pl.slowTimer - dt);
@@ -1451,7 +1513,7 @@ export class GameEngine {
             this.p2.shieldHp = this.p2.maxShieldHp;
             this.showBanner('훈련 보호막 작동! 방어력이 복구되었습니다. 다시 요격해 보세요!', 'warn', 2.2);
           } else {
-            this.finishMatch('p1', '선두(P2)가 상단 하강 몹의 공격으로 탈락했습니다!');
+            this.triggerFallAndFinish(this.p2, 'p1', '선두(P2)가 상단 하강 몹의 공격으로 계단 밖으로 추락했습니다!');
             return;
           }
         } else {
@@ -1661,8 +1723,40 @@ export class GameEngine {
     }
   }
 
+  private triggerFallAndFinish(
+    fallenPlayer: PlayerRuntime,
+    winner: PlayerRole,
+    reason: string
+  ): void {
+    if (this.pendingFinish || !this.running) return;
+    fallenPlayer.alive = false;
+    const side: -1 | 1 = fallenPlayer.role === 'p2' ? 1 : -1;
+    fallenPlayer.character.startFall(side);
+    this.sound.playFall();
+    this.addCameraShake('p1', 0.7);
+    this.addCameraShake('p2', 0.7);
+    this.particles?.spawnBurst(
+      fallenPlayer.character.worldPos.clone().add(new THREE.Vector3(0, 1.0, 0)),
+      '#ef4444',
+      24,
+      6.4,
+      1.05
+    );
+    this.showBanner(`💥 ${fallenPlayer.role === 'p2' ? '선두(P2)' : '추격자(P1)'} 구름 아래로 추락!`, 'danger', 1.4);
+    this.pendingFinish = {
+      winner,
+      reason,
+      fallenRole: fallenPlayer.role,
+      timer: 1.25,
+    };
+    this.emitHud();
+    if (this.onlineCtx?.isHost) {
+      this.callbacks.onNetStateEmit?.(this.buildNetSnapshot());
+    }
+  }
+
   private checkWinConditions(): void {
-    if (!this.running || !this.stage || !this.p1 || !this.p2) return;
+    if (!this.running || this.pendingFinish || !this.stage || !this.p1 || !this.p2) return;
 
     // Tutorial-specific safe win checks (prevent early defeat during training, NEVER deadlock at summit!)
     if (this.tutorial) {
@@ -1679,7 +1773,7 @@ export class GameEngine {
           return;
         }
         if (this.p1.alive && this.p1.step >= this.p2.step && (this.tutorial.stepIndex >= 4 || this.p1.step >= this.stage.targetSteps - 8)) {
-          this.finishMatch('p1', '추격자(P1) 튜토리얼 완료! 선두(P2)를 따라잡아 제압했습니다!');
+          this.triggerFallAndFinish(this.p2, 'p1', '추격자(P1) 튜토리얼 완료! 선두(P2)를 따라잡아 추락시켰습니다!');
           return;
         }
         if (this.tutorial.stepIndex < 4) return;
@@ -1692,33 +1786,34 @@ export class GameEngine {
       return;
     }
 
-    // 2. P1 catches up to P2 -> P1 Wins!
+    // 2. P1 catches up to P2 -> P2 gets knocked off the stairs & falls into the clouds!
     if (this.p1.alive && this.p1.step >= this.p2.step) {
-      this.finishMatch('p1', '추격자(P1)가 선두(P2)를 따라잡아 제압했습니다!');
+      this.triggerFallAndFinish(this.p2, 'p1', '추격자(P1)에게 잡혀 계단 밖으로 추락했습니다!');
       return;
     }
 
-    // 3. Bottom Chaser Mob catches P1
+    // 3. Bottom Chaser Mob catches P1 or P2 -> dramatic fall into the clouds!
     for (const mob of this.chasers) {
       if (this.p1.alive && mob.stepFloat >= this.p1.step - 0.35) {
         if (this.mode === 'campaign_p1') {
-          this.finishMatch('p2', '하단 추격 몹에게 붙잡혀 탈락했습니다!');
+          this.triggerFallAndFinish(this.p1, 'p2', '하단 추격 몹에게 붙잡혀 구름 아래로 추락했습니다!');
           return;
         } else if (this.mode === 'versus_2p' || this.mode === 'online_p2p') {
-          this.finishMatch('p2', 'P1이 하단 추격 몹에게 잡혀 탈락! P2 승리!');
+          this.triggerFallAndFinish(this.p1, 'p2', 'P1이 하단 추격 몹에게 잡혀 추락! P2 승리!');
           return;
         } else {
-          // In campaign_p2, AI chaser P1 is eliminated, but the bottom mob keeps chasing P2!
+          // In campaign_p2, AI chaser P1 tumbles dramatically off the stairs while bottom mob continues!
           this.p1.alive = false;
-          this.p1.character.root.visible = false;
-          this.particles?.spawnBurst(this.p1.character.worldPos.clone().add(new THREE.Vector3(0, 1, 0)), '#ef4444', 18, 5.5, 1.0);
-          this.showBanner('AI 추격자 탈락! 이제 하단 추격 몹이 직접 당신을 쫓습니다!', 'warn', 2.6);
+          this.p1.character.startFall(-1);
+          this.sound.playFall();
+          this.particles?.spawnBurst(this.p1.character.worldPos.clone().add(new THREE.Vector3(0, 1, 0)), '#ef4444', 20, 5.8, 1.0);
+          this.showBanner('AI 추격자 추락! 이제 하단 추격 몹이 직접 당신을 쫓습니다!', 'warn', 2.6);
         }
       }
 
       // Bottom Chaser Mob catches P2 directly
       if (this.p2.alive && mob.stepFloat >= this.p2.step - 0.35) {
-        this.finishMatch('p1', '하단 추격 몹에게 따라잡혔습니다!');
+        this.triggerFallAndFinish(this.p2, 'p1', '하단 추격 몹에게 붙잡혀 구름 아래로 추락했습니다!');
         return;
       }
     }
@@ -1809,6 +1904,35 @@ export class GameEngine {
     const curSample = this.stairs.samplePath(player.step, this.tmpPos);
     const avgDir = new THREE.Vector3().subVectors(this.tmpPos2, this.tmpPos);
     const horizYaw = Math.atan2(avgDir.x, -avgDir.z);
+
+    // Dramatic vertigo camera when player is tumbling off the stairs into the clouds!
+    if (player.character.isFalling()) {
+      const stairNode = this.stairs.getNode(player.step);
+      const ax = stairNode ? stairNode.x : this.tmpPos.x;
+      const ay = stairNode ? stairNode.y : this.tmpPos.y;
+      const az = stairNode ? stairNode.z : this.tmpPos.z;
+      outPos.set(
+        ax - Math.sin(horizYaw) * 6.5,
+        ay + 3.6,
+        az + Math.cos(horizYaw) * 6.5
+      );
+      outLook.copy(player.character.worldPos);
+      return;
+    }
+
+    // If this is the winner watching the defeated opponent fall right in front (e.g. P1 catching P2)
+    if (this.pendingFinish && this.pendingFinish.fallenRole !== player.role) {
+      const fallen = this.pendingFinish.fallenRole === 'p1' ? this.p1 : this.p2;
+      if (fallen && fallen.character.isFalling()) {
+        outPos.set(
+          player.character.worldPos.x - Math.sin(horizYaw) * 6.2,
+          player.character.worldPos.y + 2.8,
+          player.character.worldPos.z + Math.cos(horizYaw) * 6.2
+        );
+        outLook.copy(fallen.character.worldPos);
+        return;
+      }
+    }
 
     // Low-angle behind-the-back perspective:
     // Camera sits behind and slightly below character's chest, tilting upward toward upper stairs & sky!
@@ -2025,6 +2149,7 @@ export class GameEngine {
     this.guestPickups.clear();
     this.lastGuestSnapshot = null;
     this.tutorial = null;
+    this.pendingFinish = null;
     this.bannerText = null;
     this.bannerTimer = 0;
   }

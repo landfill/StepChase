@@ -51,6 +51,7 @@ export interface NetStateSnapshot {
   p1: {
     step: number;
     alive: boolean;
+    falling?: boolean;
     combo: number;
     stunned: boolean;
     slowed: boolean;
@@ -64,6 +65,7 @@ export interface NetStateSnapshot {
   p2: {
     step: number;
     alive: boolean;
+    falling?: boolean;
     combo: number;
     stunned: boolean;
     slowed: boolean;

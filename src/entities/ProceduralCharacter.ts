@@ -162,6 +162,12 @@ export class ProceduralCharacter {
   private slowedVisual = false;
   private shieldVisible = false;
 
+  // Dramatic 3D falling / tumble state (when caught by mob or chaser)
+  private falling = false;
+  private fallTime = 0;
+  private fallVel = new THREE.Vector3();
+  private fallSpin = new THREE.Vector3();
+
   // Reusable vectors
   private tmpFootWorld = new THREE.Vector3();
   private tmpHipWorld = new THREE.Vector3();
@@ -821,6 +827,9 @@ export class ProceduralCharacter {
   }
 
   placeImmediately(pos: THREE.Vector3, yaw: number): void {
+    this.falling = false;
+    this.fallTime = 0;
+    this.root.rotation.set(0, -yaw, 0);
     this.worldPos.copy(pos);
     this.fromPos.copy(pos);
     this.toPos.copy(pos);
@@ -828,7 +837,25 @@ export class ProceduralCharacter {
     this.targetYaw = yaw;
     this.stepProgress = 1;
     this.root.position.copy(pos);
-    this.root.rotation.y = -yaw;
+  }
+
+  startFall(sideDir: -1 | 1 = 1): void {
+    if (this.falling) return;
+    this.falling = true;
+    this.fallTime = 0;
+    this.stepProgress = 1;
+
+    // Launch outward off the side/back of the stone staircase into the clouds!
+    const lateral = new THREE.Vector3(sideDir * 4.2, 0, 2.6).applyAxisAngle(
+      this.upAxis,
+      -this.currentYaw
+    );
+    this.fallVel.set(lateral.x, 4.8, lateral.z);
+    this.fallSpin.set(5.4, sideDir * 3.2, -sideDir * 6.5);
+  }
+
+  isFalling(): boolean {
+    return this.falling;
   }
 
   startStepTo(targetPos: THREE.Vector3, targetYaw: number, duration = 0.145): void {
@@ -905,6 +932,41 @@ export class ProceduralCharacter {
     if (this.attackTimer > 0) this.attackTimer = Math.max(0, this.attackTimer - dt);
     if (this.stumbleTimer > 0) this.stumbleTimer = Math.max(0, this.stumbleTimer - dt);
     if (this.hitTimer > 0) this.hitTimer = Math.max(0, this.hitTimer - dt);
+
+    // Dramatic airborne tumble into the cloud sea when knocked off the stairs!
+    if (this.falling) {
+      this.fallTime += dt;
+      this.fallVel.y -= 23.5 * dt;
+      this.worldPos.addScaledVector(this.fallVel, dt);
+      this.root.position.copy(this.worldPos);
+      this.root.rotation.x += this.fallSpin.x * dt;
+      this.root.rotation.y += this.fallSpin.y * dt;
+      this.root.rotation.z += this.fallSpin.z * dt;
+
+      // Frantic flailing arms & cycling legs in mid-air
+      const flail = Math.sin(this.fallTime * 26);
+      const flailCos = Math.cos(this.fallTime * 24);
+      this.leftArm.shoulder.rotation.x = 2.1 + flail * 0.85;
+      this.rightArm.shoulder.rotation.x = 2.1 - flail * 0.85;
+      this.leftArm.shoulder.rotation.z = -0.85;
+      this.rightArm.shoulder.rotation.z = 0.85;
+      this.leftArm.elbow.rotation.x = 0.4;
+      this.rightArm.elbow.rotation.x = 0.4;
+
+      this.leftLeg.hip.rotation.x = 0.45 + flailCos * 0.85;
+      this.rightLeg.hip.rotation.x = 0.45 - flailCos * 0.85;
+      this.leftLeg.knee.rotation.x = -0.8 - Math.abs(flail) * 0.6;
+      this.rightLeg.knee.rotation.x = -0.8 - Math.abs(flailCos) * 0.6;
+
+      // Cloth/cape billows wildly upward against falling wind
+      for (const chain of this.clothChains) {
+        for (let s = 0; s < chain.length; s++) {
+          chain[s].rotation.x = 1.15 + Math.sin(this.fallTime * 20 - s) * 0.35;
+          chain[s].rotation.z = Math.cos(this.fallTime * 18 + s) * 0.3;
+        }
+      }
+      return;
+    }
 
     // 1. Smooth 3D Yaw Lerp (0.1 ~ 0.15s natural body turn)
     const prevYaw = this.currentYaw;

@@ -150,4 +150,11 @@ export class SoundManager {
       this.playTone(n, n * 0.96, 0.26, 'sawtooth', 0.12, idx * 0.12);
     });
   }
+
+  playFall(): void {
+    // Heavy knock-off impact + long descending wind whistle into the clouds
+    this.playTone(170, 55, 0.22, 'sawtooth', 0.2);
+    this.playNoise(0.75, 0.15, 720, 0.05);
+    this.playTone(680, 145, 0.95, 'sine', 0.14, 0.06);
+  }
 }
