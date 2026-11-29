@@ -2,6 +2,7 @@ import {
   GameMode,
   HudSnapshot,
   ItemType,
+  LobbyRoomAd,
   MatchSummary,
   PlayerRole,
   StageConfig,
@@ -22,6 +23,29 @@ export interface UIActions {
   onToggleMute: () => void;
   onPurchaseUpgrade: (id: UpgradeId) => void;
   onResetSave: () => void;
+  onCreateOnlineRoom: (hostName: string, stageId: number, hostRole: PlayerRole) => void;
+  onCancelOnlineRoom: () => void;
+  onJoinOnlineRoom: (room: LobbyRoomAd, guestName: string) => void;
+}
+
+const NICK_STORAGE_KEY = 'stepchase_nickname_v1';
+
+function loadNickname(): string {
+  try {
+    const saved = localStorage.getItem(NICK_STORAGE_KEY);
+    if (saved && saved.trim()) return saved.trim().slice(0, 14);
+  } catch {
+    // ignore
+  }
+  return `도전자${Math.floor(100 + Math.random() * 900)}`;
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 function itemMeta(type: ItemType | null): { icon: string; name: string } {
@@ -43,6 +67,15 @@ export class UIManager {
   private selectedMode: GameMode = 'campaign_p2';
   private lastHud: HudSnapshot | null = null;
   private lastSummary: MatchSummary | null = null;
+
+  // Online public lobby UI state
+  private nickname = loadNickname();
+  private preferredHostRole: PlayerRole = 'p2';
+  private lobbyConnected = false;
+  private lobbyPeerCount = 0;
+  private publicRooms: LobbyRoomAd[] = [];
+  private hostingRoom: LobbyRoomAd | null = null;
+  private lobbyNotice: { message: string; tone: 'info' | 'warn' | 'danger' | 'success' } | null = null;
 
   constructor(
     root: HTMLElement,
@@ -86,8 +119,40 @@ export class UIManager {
   updateHud(snapshot: HudSnapshot): void {
     const pauseChanged = this.lastHud?.paused !== snapshot.paused;
     this.lastHud = snapshot;
-    if (this.screen === 'playing' && (!this.shopOpen && (!snapshot.paused || pauseChanged))) {
+    if (this.screen === 'playing' && !this.shopOpen && (!snapshot.paused || pauseChanged)) {
       this.render();
+    }
+  }
+
+  updateLobbyState(rooms: LobbyRoomAd[], peerCount: number, connected: boolean): void {
+    this.publicRooms = rooms;
+    this.lobbyPeerCount = peerCount;
+    this.lobbyConnected = connected;
+    if (this.screen === 'menu' && this.selectedMode === 'online_p2p') {
+      // Avoid stealing focus while the user is typing their nickname
+      if (document.activeElement?.id === 'online-nick-input') {
+        this.patchLobbyRoomsDom();
+      } else {
+        this.render();
+      }
+    }
+  }
+
+  setHostingRoom(ad: LobbyRoomAd | null): void {
+    this.hostingRoom = ad;
+    if (this.screen === 'menu' && this.selectedMode === 'online_p2p') {
+      this.render();
+    }
+  }
+
+  showLobbyNotice(message: string, tone: 'info' | 'warn' | 'danger' | 'success'): void {
+    this.lobbyNotice = { message, tone };
+    if (this.screen === 'menu') {
+      if (document.activeElement?.id === 'online-nick-input') {
+        this.patchLobbyRoomsDom();
+      } else {
+        this.render();
+      }
     }
   }
 
@@ -101,6 +166,20 @@ export class UIManager {
 
   refresh(): void {
     this.render();
+  }
+
+  private patchLobbyRoomsDom(): void {
+    const listWrap = this.root.querySelector<HTMLElement>('#online-room-list-wrap');
+    if (listWrap) {
+      listWrap.innerHTML = this.renderPublicRoomItems();
+    }
+    const statusDot = this.root.querySelector<HTMLElement>('#online-status-dot');
+    if (statusDot) {
+      statusDot.className = `lobby-dot ${this.lobbyConnected ? '' : 'connecting'}`;
+      statusDot.textContent = this.lobbyConnected
+        ? `공개 로비 연결됨 · 접속자 ${this.lobbyPeerCount}명`
+        : '공개 로비 연결 중...';
+    }
   }
 
   private render(): void {
@@ -121,14 +200,110 @@ export class UIManager {
     this.root.innerHTML = html;
   }
 
+  private renderPublicRoomItems(): string {
+    if (this.publicRooms.length === 0) {
+      return `
+        <div class="empty-rooms">
+          현재 대기 중인 공개 방이 없습니다.<br />
+          위 <strong>[➕ 공개 방 만들기]</strong>를 누르면 다른 접속자 목록에 자동으로 노출됩니다!
+        </div>
+      `;
+    }
+
+    return this.publicRooms
+      .map((r) => {
+        const st = this.stages.find((s) => s.id === r.stageId);
+        const guestRoleLabel = r.hostRole === 'p2' ? '추격자(P1)' : '선두(P2)';
+        const hostRoleLabel = r.hostRole === 'p2' ? '선두(P2)' : '추격자(P1)';
+        return `
+          <div class="room-item">
+            <div class="room-item-info">
+              <strong>🎮 ${escapeHtml(r.hostName)}님의 방 · STAGE ${r.stageId} (${st?.name ?? ''})</strong>
+              <span>방장: ${hostRoleLabel} · 내가 <strong>${guestRoleLabel}</strong>로 참가</span>
+            </div>
+            <button class="join-btn" data-join-room-id="${escapeHtml(r.roomId)}">⚡ 바로 참가</button>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  private renderOnlineLobbyPanel(stage: StageConfig): string {
+    const noticeHtml = this.lobbyNotice
+      ? `<div class="lobby-notice ${this.lobbyNotice.tone}">${escapeHtml(this.lobbyNotice.message)}</div>`
+      : '';
+
+    const hostingHtml = this.hostingRoom
+      ? `
+        <div class="hosting-banner">
+          <div>
+            <div style="font-size:13.5px; font-weight:900; color:#d1fae5;">📡 공개 방 대기 중 — STAGE ${this.hostingRoom.stageId}</div>
+            <div style="font-size:11.5px; color:#cbd5e1; margin-top:2px;">내 역할: ${this.hostingRoom.hostRole === 'p2' ? '선두(P2)' : '추격자(P1)'} · 상대가 목록에서 클릭하면 즉시 시작됩니다!</div>
+          </div>
+          <button class="glass-btn" style="border-color:rgba(251,113,133,0.6); color:#fecdd3;" data-action="cancel-online-room">방 취소</button>
+        </div>
+      `
+      : `
+        <button class="cta-start" data-action="create-online-room">
+          ➕ STAGE ${stage.id} 공개 방 만들기 (${this.preferredHostRole === 'p2' ? '선두 P2' : '추격자 P1'})
+        </button>
+      `;
+
+    return `
+      <div class="online-lobby-box">
+        <div class="lobby-status-row">
+          <span id="online-status-dot" class="lobby-dot ${this.lobbyConnected ? '' : 'connecting'}">
+            ${this.lobbyConnected ? `공개 로비 연결됨 · 접속자 ${this.lobbyPeerCount}명` : '공개 로비 연결 중...'}
+          </span>
+          <span class="phase-badge">P2P · 1인 풀스크린</span>
+        </div>
+
+        ${noticeHtml}
+
+        <div class="lobby-config-row">
+          <input
+            id="online-nick-input"
+            class="nick-input"
+            type="text"
+            maxlength="14"
+            value="${escapeHtml(this.nickname)}"
+            placeholder="닉네임 입력"
+          />
+          <div class="role-toggle" title="방 생성 시 내가 맡을 역할">
+            <button class="${this.preferredHostRole === 'p2' ? 'active' : ''}" data-host-role="p2">🚀 선두 P2</button>
+            <button class="${this.preferredHostRole === 'p1' ? 'active' : ''}" data-host-role="p1">🔥 추격자 P1</button>
+          </div>
+        </div>
+
+        ${hostingHtml}
+
+        <div style="font-size:12px; font-weight:800; color:#cbd5e1; margin-top:2px;">
+          📋 실시간 대기 중인 공개 방 (${this.publicRooms.length}개) — 클릭해서 즉시 참가
+        </div>
+        <div id="online-room-list-wrap" class="room-list">
+          ${this.renderPublicRoomItems()}
+        </div>
+
+        <div class="controls-legend" style="margin-bottom:0;">
+          <strong>온라인 조작 (1인 풀스크린):</strong>
+          <kbd>D</kbd>/<kbd>→</kbd>/<kbd>Space</kbd> 오르기 ·
+          <kbd>A</kbd>/<kbd>←</kbd>/<kbd>Shift</kbd> 방향 전환 ·
+          <kbd>F</kbd>/<kbd>좌클릭</kbd> 요격 ·
+          <kbd>Q</kbd> 무기교체 ·
+          <kbd>1~3</kbd>/<kbd>R</kbd>/<kbd>우클릭</kbd> 아이템
+        </div>
+      </div>
+    `;
+  }
+
   private renderMenu(): string {
     const data = this.save.getData();
     const stage = this.getSelectedStage();
-    const isVersus = this.selectedMode === 'versus_2p';
+    const freeStagePick = this.selectedMode === 'versus_2p' || this.selectedMode === 'online_p2p';
 
     const stageCards = this.stages
       .map((s) => {
-        const locked = !isVersus && s.id > data.unlockedStage;
+        const locked = !freeStagePick && s.id > data.unlockedStage;
         const cleared = data.clearedStages.includes(s.id);
         const best = data.bestTimes[s.id];
         const selected = s.id === this.selectedStageId;
@@ -159,6 +334,40 @@ export class UIManager {
           <div><strong>전투·전술:</strong> <kbd>F</kbd> / <kbd>E</kbd> / <kbd>좌클릭</kbd> 원거리 요격 · <kbd>Q</kbd> 무기 전환 · <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> / <kbd>R</kbd> / <kbd>우클릭</kbd> 방해 아이템</div>
         `;
 
+    const rightPanelContent =
+      this.selectedMode === 'online_p2p'
+        ? this.renderOnlineLobbyPanel(stage)
+        : `
+          <div class="briefing-header">
+            <span class="phase-badge">${stage.phaseTag}</span>
+            <span style="font-size:12px; color:#fde047; font-weight:700;">보상 🪙${stage.rewards.baseGold}+ · 💎${stage.rewards.baseStone}+</span>
+          </div>
+          <div class="briefing-title">${stage.name}</div>
+          <div class="briefing-sub">${stage.subtitle}</div>
+
+          <div class="briefing-stats">
+            <div class="stat-chip">
+              <span>목표 고도</span>
+              <strong>${stage.targetSteps} 계단</strong>
+            </div>
+            <div class="stat-chip">
+              <span>하단 추격 몹</span>
+              <strong>${stage.chaser.count}체 ${stage.chaser.enrageTriggerProgress !== null ? '(광폭)' : ''}</strong>
+            </div>
+            <div class="stat-chip">
+              <span>상단 하강 몹</span>
+              <strong>${stage.descender.hasBoss ? '보스 + 웨이브' : stage.descender.enabled ? `HP ${stage.descender.baseHp} · ${stage.descender.waveSize}연속` : '없음'}</strong>
+            </div>
+          </div>
+
+          <div class="hint-box">💡 ${stage.tutorialHint}</div>
+          <div class="controls-legend">${controlsHtml}</div>
+
+          <button class="cta-start" data-action="start-match">
+            ▶ STAGE ${stage.id} 출격하기
+          </button>
+        `;
+
     return `
       <div class="menu-overlay">
         <div class="top-bar">
@@ -178,50 +387,27 @@ export class UIManager {
           <div class="panel-card">
             <div class="mode-tabs">
               <button class="mode-tab ${this.selectedMode === 'campaign_p2' ? 'active' : ''}" data-mode="campaign_p2">
-                <strong>🚀 선두 도전 (P2 vs AI)</strong>
-                <span>정상 등정 · 상단 몹 요격 · 하단 견제</span>
+                <strong>🚀 선두 도전 (P2)</strong>
+                <span>정상 등정 · 요격 · 견제</span>
               </button>
               <button class="mode-tab ${this.selectedMode === 'campaign_p1' ? 'active' : ''}" data-mode="campaign_p1">
-                <strong>🔥 추격자 도전 (P1 vs AI)</strong>
-                <span>하단 몹 회피 · 선두 따라잡기</span>
+                <strong>🔥 추격자 도전 (P1)</strong>
+                <span>하단 몹 회피 · 추격</span>
+              </button>
+              <button class="mode-tab ${this.selectedMode === 'online_p2p' ? 'active' : ''}" data-mode="online_p2p">
+                <strong>🌐 온라인 2인 대전</strong>
+                <span>공개 방 목록 · 클릭 참가</span>
               </button>
               <button class="mode-tab ${this.selectedMode === 'versus_2p' ? 'active' : ''}" data-mode="versus_2p">
-                <strong>⚔️ 로컬 2인 대전 (분할화면)</strong>
-                <span>P1 추격자 vs P2 선두 실시간 공방</span>
+                <strong>⚔️ 로컬 분할화면</strong>
+                <span>한 PC 2인 대전</span>
               </button>
             </div>
             <div class="stage-grid">${stageCards}</div>
           </div>
 
           <div class="panel-card">
-            <div class="briefing-header">
-              <span class="phase-badge">${stage.phaseTag}</span>
-              <span style="font-size:12px; color:#fde047; font-weight:700;">보상 🪙${stage.rewards.baseGold}+ · 💎${stage.rewards.baseStone}+</span>
-            </div>
-            <div class="briefing-title">${stage.name}</div>
-            <div class="briefing-sub">${stage.subtitle}</div>
-
-            <div class="briefing-stats">
-              <div class="stat-chip">
-                <span>목표 고도</span>
-                <strong>${stage.targetSteps} 계단</strong>
-              </div>
-              <div class="stat-chip">
-                <span>하단 추격 몹</span>
-                <strong>${stage.chaser.count}체 ${stage.chaser.enrageTriggerProgress !== null ? '(광폭)' : ''}</strong>
-              </div>
-              <div class="stat-chip">
-                <span>상단 하강 몹</span>
-                <strong>${stage.descender.hasBoss ? '보스 + 웨이브' : stage.descender.enabled ? `HP ${stage.descender.baseHp} · ${stage.descender.waveSize}연속` : '없음'}</strong>
-              </div>
-            </div>
-
-            <div class="hint-box">💡 ${stage.tutorialHint}</div>
-            <div class="controls-legend">${controlsHtml}</div>
-
-            <button class="cta-start" data-action="start-match">
-              ▶ STAGE ${stage.id} 출격하기
-            </button>
+            ${rightPanelContent}
           </div>
         </div>
       </div>
@@ -229,8 +415,13 @@ export class UIManager {
   }
 
   private renderHud(h: HudSnapshot): string {
-    const is2P = h.mode === 'versus_2p';
-    const userRole: PlayerRole = h.mode === 'campaign_p1' ? 'p1' : 'p2';
+    const is2PSplit = h.mode === 'versus_2p';
+    const isOnline = h.mode === 'online_p2p' && Boolean(h.onlineInfo);
+    const userRole: PlayerRole = h.onlineInfo
+      ? h.onlineInfo.localRole
+      : h.mode === 'campaign_p1'
+        ? 'p1'
+        : 'p2';
     const userStep = userRole === 'p1' ? h.p1Step : h.p2Step;
     const userCombo = userRole === 'p1' ? h.p1Combo : h.p2Combo;
     const userWeapon = userRole === 'p1' ? h.p1Weapon : h.p2Weapon;
@@ -288,10 +479,10 @@ export class UIManager {
       : '';
 
     const bannerHtml = h.bannerText
-      ? `<div class="banner-toast ${h.bannerTone}">${h.bannerText}</div>`
+      ? `<div class="banner-toast ${h.bannerTone}">${escapeHtml(h.bannerText)}</div>`
       : '';
 
-    const smokeOverlay = is2P
+    const smokeOverlay = is2PSplit
       ? `
         ${h.p1Smoked ? `<div class="smoke-curtain left-half">💨 연막 시야 차단!</div>` : ''}
         ${h.p2Smoked ? `<div class="smoke-curtain right-half">💨 연막 시야 차단!</div>` : ''}
@@ -300,25 +491,26 @@ export class UIManager {
         ? `<div class="smoke-curtain">💨 연막탄 피격 — 방향 표시 차단!</div>`
         : '';
 
-    const pauseModal = h.paused
-      ? `
-        <div class="modal-backdrop">
-          <div class="modal-box narrow">
-            <div class="modal-header">
-              <div class="modal-title">⏸️ 일시정지</div>
-            </div>
-            <p style="font-size:13.5px; color:#cbd5e1; margin-bottom:14px;">${h.stage.phaseTag} — ${h.stage.name}</p>
-            <div class="modal-actions">
-              <button class="cta-start" data-action="resume">▶ 계속하기 (ESC)</button>
-              <button class="glass-btn" data-action="retry">🔄 스테이지 재시작</button>
-              <button class="glass-btn" data-action="return-menu">🏠 메뉴로 나가기</button>
+    const pauseModal =
+      h.paused && !isOnline
+        ? `
+          <div class="modal-backdrop">
+            <div class="modal-box narrow">
+              <div class="modal-header">
+                <div class="modal-title">⏸️ 일시정지</div>
+              </div>
+              <p style="font-size:13.5px; color:#cbd5e1; margin-bottom:14px;">${h.stage.phaseTag} — ${h.stage.name}</p>
+              <div class="modal-actions">
+                <button class="cta-start" data-action="resume">▶ 계속하기 (ESC)</button>
+                <button class="glass-btn" data-action="retry">🔄 스테이지 재시작</button>
+                <button class="glass-btn" data-action="return-menu">🏠 메뉴로 나가기</button>
+              </div>
             </div>
           </div>
-        </div>
-      `
-      : '';
+        `
+        : '';
 
-    const bottomArea = is2P
+    const bottomArea = is2PSplit
       ? `
         <div class="split-divider"></div>
         <div class="split-pane-hud left">
@@ -394,14 +586,24 @@ export class UIManager {
         </div>
       `;
 
+    const onlineBadge = h.onlineInfo
+      ? `
+        <div class="hud-pill" style="border-color:rgba(52,211,153,0.6); color:#d1fae5;">
+          🌐 ${h.onlineInfo.localRole === 'p2' ? '🚀 선두(P2)' : '🔥 추격자(P1)'} vs ${escapeHtml(h.onlineInfo.opponentName)}
+          ${h.onlineInfo.pingMs !== null ? `<span class="num" style="color:#67e8f9;">${h.onlineInfo.pingMs}ms</span>` : ''}
+        </div>
+      `
+      : '';
+
     return `
       <div class="hud-root">
         ${smokeOverlay}
         <div class="hud-top">
           <div class="hud-pill-group">
+            ${onlineBadge}
             <div class="hud-pill">${h.stage.phaseTag} · ${h.stage.name}</div>
             ${
-              !is2P
+              !is2PSplit
                 ? `
                   <div class="hud-pill">🏔️ 고도 <span class="num">${userStep} / ${h.stage.targetSteps}</span></div>
                   <div class="hud-pill combo-pill">⚡ COMBO <span class="num">${userCombo}</span></div>
@@ -414,14 +616,18 @@ export class UIManager {
           </div>
 
           <div class="hud-pill-group pointer-auto">
-            <button class="glass-btn" data-action="toggle-pause">⏸️ 일시정지</button>
+            ${
+              isOnline
+                ? `<button class="glass-btn" data-action="return-menu">🚪 로비로 나가기</button>`
+                : `<button class="glass-btn" data-action="toggle-pause">⏸️ 일시정지</button>`
+            }
           </div>
         </div>
 
         ${bossHtml}
         ${bannerHtml}
 
-        <div class="chase-gauge ${is2P ? 'centered' : ''}">
+        <div class="chase-gauge ${is2PSplit ? 'centered' : ''}">
           <div class="gauge-summit">🏁 ${h.stage.targetSteps}</div>
           <div class="gauge-track">
             ${trapMarkers}
@@ -506,11 +712,16 @@ export class UIManager {
   }
 
   private renderResultModal(s: MatchSummary): string {
+    const isOnline = s.mode === 'online_p2p';
     const nextStage = this.stages.find((st) => st.id === s.stageId + 1);
-    const canGoNext = nextStage && (s.mode === 'versus_2p' || nextStage.id <= this.save.getData().unlockedStage);
+    const canGoNext =
+      !isOnline && nextStage && (s.mode === 'versus_2p' || nextStage.id <= this.save.getData().unlockedStage);
 
-    const headline =
-      s.mode === 'versus_2p'
+    const headline = isOnline
+      ? s.won
+        ? '🏆 온라인 대전 승리!'
+        : '💥 온라인 대전 패배'
+      : s.mode === 'versus_2p'
         ? s.winner === 'p2'
           ? '🏆 P2 (선두) 승리!'
           : '🔥 P1 (추격자) 승리!'
@@ -523,13 +734,13 @@ export class UIManager {
         <div class="modal-box narrow">
           <div class="result-banner">
             <div class="result-status ${s.won ? 'win' : 'lose'}">${headline}</div>
-            <div style="font-size:14px; color:#e2e8f0;">${s.reason}</div>
+            <div style="font-size:14px; color:#e2e8f0;">${escapeHtml(s.reason)}</div>
             ${s.newlyUnlockedStage ? `<div style="margin-top:8px; color:#fde047; font-weight:800; font-size:13px;">🔓 STAGE ${s.newlyUnlockedStage} 해금 완료!</div>` : ''}
           </div>
 
           <div class="briefing-stats">
             <div class="stat-chip">
-              <span>클리어 타임</span>
+              <span>경기 시간</span>
               <strong>${s.elapsedSec}s</strong>
             </div>
             <div class="stat-chip">
@@ -543,7 +754,7 @@ export class UIManager {
           </div>
 
           <div class="reward-rows">
-            <div class="reward-row"><span>기본/진행 골드</span><span>+${Math.max(0, s.goldEarned - s.distanceBonusGold - s.killBonusGold - s.timeBonusGold)} G</span></div>
+            <div class="reward-row"><span>기본/대전 골드</span><span>+${Math.max(0, s.goldEarned - s.distanceBonusGold - s.killBonusGold - s.timeBonusGold)} G</span></div>
             <div class="reward-row"><span>남은 거리 보너스</span><span>+${s.distanceBonusGold} G</span></div>
             <div class="reward-row"><span>몹 요격 보너스</span><span>+${s.killBonusGold} G</span></div>
             <div class="reward-row"><span>클리어 타임 보너스</span><span>+${s.timeBonusGold} G</span></div>
@@ -552,9 +763,11 @@ export class UIManager {
 
           <div class="modal-actions">
             ${
-              canGoNext
-                ? `<button class="cta-start" data-action="next-stage">▶ 다음 스테이지 (STAGE ${nextStage.id})</button>`
-                : `<button class="cta-start" data-action="retry">🔄 다시 도전하기</button>`
+              isOnline
+                ? `<button class="cta-start" data-action="return-menu">🌐 공개 로비로 돌아가기</button>`
+                : canGoNext
+                  ? `<button class="cta-start" data-action="next-stage">▶ 다음 스테이지 (STAGE ${nextStage.id})</button>`
+                  : `<button class="cta-start" data-action="retry">🔄 다시 도전하기</button>`
             }
             <button class="glass-btn accent-shop" data-action="open-shop">⚒️ 아이템 강화</button>
             <button class="glass-btn" data-action="return-menu">🏠 스테이지 선택</button>
@@ -564,7 +777,25 @@ export class UIManager {
     `;
   }
 
+  private getActiveLocalRole(): PlayerRole {
+    if (this.lastHud?.onlineInfo) return this.lastHud.onlineInfo.localRole;
+    return this.selectedMode === 'campaign_p1' ? 'p1' : 'p2';
+  }
+
   private installDelegatedEvents(): void {
+    // Track nickname input edits without triggering re-render
+    this.root.addEventListener('input', (e) => {
+      const el = e.target as HTMLInputElement | null;
+      if (el?.id === 'online-nick-input') {
+        this.nickname = el.value.slice(0, 14);
+        try {
+          localStorage.setItem(NICK_STORAGE_KEY, this.nickname);
+        } catch {
+          // ignore
+        }
+      }
+    });
+
     // Immediate zero-latency pointerdown for step & combat buttons so 20Hz HUD updates never drop taps
     this.root.addEventListener('pointerdown', (e) => {
       const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(
@@ -572,7 +803,7 @@ export class UIManager {
       );
       if (!target) return;
       e.preventDefault();
-      const role: PlayerRole = this.selectedMode === 'campaign_p1' ? 'p1' : 'p2';
+      const role = this.getActiveLocalRole();
 
       if (target.dataset.stepBtn) {
         this.actions.onStep(role, target.dataset.stepBtn as 'straight' | 'turn');
@@ -591,10 +822,10 @@ export class UIManager {
       }
     });
 
-    // Standard delegated clicks for menus, shop, pause, and result dialogs
+    // Standard delegated clicks for menus, online lobby, shop, pause, and result dialogs
     this.root.addEventListener('click', (e) => {
       const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(
-        '[data-stage-id], [data-mode], [data-upgrade-id], [data-action]'
+        '[data-stage-id], [data-mode], [data-upgrade-id], [data-host-role], [data-join-room-id], [data-action]'
       );
       if (!target) return;
 
@@ -614,6 +845,20 @@ export class UIManager {
         return;
       }
 
+      if (target.dataset.hostRole) {
+        this.preferredHostRole = target.dataset.hostRole as PlayerRole;
+        this.render();
+        return;
+      }
+
+      if (target.dataset.joinRoomId) {
+        const room = this.publicRooms.find((r) => r.roomId === target.dataset.joinRoomId);
+        if (room) {
+          this.actions.onJoinOnlineRoom(room, this.nickname);
+        }
+        return;
+      }
+
       if (target.dataset.upgradeId && !target.hasAttribute('disabled')) {
         this.actions.onPurchaseUpgrade(target.dataset.upgradeId as UpgradeId);
         return;
@@ -624,6 +869,12 @@ export class UIManager {
       switch (act) {
         case 'start-match':
           this.actions.onStartMatch(this.selectedStageId, this.selectedMode);
+          break;
+        case 'create-online-room':
+          this.actions.onCreateOnlineRoom(this.nickname, this.selectedStageId, this.preferredHostRole);
+          break;
+        case 'cancel-online-room':
+          this.actions.onCancelOnlineRoom();
           break;
         case 'open-shop':
           this.openShop(true);

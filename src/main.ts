@@ -3,6 +3,7 @@ import stagesRaw from './data/stages.json';
 import { GameMode, PlayerRole, StageConfig } from './types/game';
 import { SaveManager } from './systems/SaveManager';
 import { SoundManager } from './systems/SoundManager';
+import { NetworkManager } from './systems/NetworkManager';
 import { GameEngine } from './engine/GameEngine';
 import { UIManager } from './ui/UIManager';
 
@@ -17,6 +18,70 @@ soundManager.setMuted(saveManager.getData().muted);
 
 let engine: GameEngine;
 let ui: UIManager;
+let network: NetworkManager;
+
+function dispatchPlayerAction(
+  role: PlayerRole,
+  kind: 'step_straight' | 'step_turn' | 'attack' | 'switch_weapon' | 'use_item',
+  slot?: number
+): void {
+  const online = engine.getOnlineContext();
+  if (online && !online.isHost) {
+    // Guest forwards inputs directly to Host over WebRTC DataChannel
+    if (kind === 'step_straight') network.sendGuestAction({ kind: 'step', action: 'straight' });
+    else if (kind === 'step_turn') network.sendGuestAction({ kind: 'step', action: 'turn' });
+    else if (kind === 'attack') network.sendGuestAction({ kind: 'attack' });
+    else if (kind === 'switch_weapon') network.sendGuestAction({ kind: 'switch_weapon' });
+    else if (kind === 'use_item') network.sendGuestAction({ kind: 'use_item', slot });
+    return;
+  }
+
+  // Host or offline local simulation executes immediately
+  const targetRole = online ? online.localRole : role;
+  if (kind === 'step_straight') engine.handleStepInput(targetRole, 'straight');
+  else if (kind === 'step_turn') engine.handleStepInput(targetRole, 'turn');
+  else if (kind === 'attack') engine.handleAttackInput(targetRole);
+  else if (kind === 'switch_weapon') engine.handleSwitchWeapon(targetRole);
+  else if (kind === 'use_item') engine.handleUseItem(targetRole, slot);
+}
+
+network = new NetworkManager({
+  onLobbyUpdated: (rooms, peerCount, connected) => {
+    ui.updateLobbyState(rooms, peerCount, connected);
+  },
+  onNotice: (message, tone) => {
+    ui.showLobbyNotice(message, tone);
+  },
+  onHostingChanged: (hosting) => {
+    ui.setHostingRoom(hosting);
+  },
+  onMatchReady: (ctx) => {
+    const st = STAGES.find((s) => s.id === ctx.stageId) ?? STAGES[0];
+    engine.startOnlineMatch(st, ctx, saveManager.getComputedStats());
+    ui.showPlaying();
+  },
+  onRemoteAction: (action) => {
+    engine.applyRemoteAction(action);
+  },
+  onStateSnapshot: (snapshot) => {
+    engine.applyNetSnapshot(snapshot);
+  },
+  onRemoteMatchEnd: (summary) => {
+    engine.finishRemoteMatch(summary);
+  },
+  onOpponentDisconnected: (reason) => {
+    network.leaveMatch();
+    if (engine.isRunning() && engine.getMode() === 'online_p2p') {
+      const st = ui.getSelectedStage();
+      engine.startShowcase(st);
+      ui.showMenu(st.id);
+    }
+    ui.showLobbyNotice(reason, 'warn');
+  },
+  onPingUpdate: (pingMs) => {
+    engine.setOnlinePing(pingMs);
+  },
+});
 
 ui = new UIManager(uiRoot, STAGES, saveManager, {
   onSelectStage: (stageId) => {
@@ -25,28 +90,39 @@ ui = new UIManager(uiRoot, STAGES, saveManager, {
       engine.startShowcase(st);
     }
   },
-  onSelectMode: () => {},
+  onSelectMode: (mode) => {
+    if (mode === 'online_p2p') {
+      network.connectLobby().catch(() => {});
+    } else {
+      network.cancelHostedRoom().catch(() => {});
+    }
+  },
   onStartMatch: (stageId, mode) => {
     const st = STAGES.find((s) => s.id === stageId) ?? STAGES[0];
     engine.startMatch(st, mode, saveManager.getComputedStats());
     ui.showPlaying();
   },
   onStep: (role, action) => {
-    engine.handleStepInput(role, action);
+    dispatchPlayerAction(role, action === 'turn' ? 'step_turn' : 'step_straight');
   },
   onAttack: (role) => {
-    engine.handleAttackInput(role);
+    dispatchPlayerAction(role, 'attack');
   },
   onSwitchWeapon: (role) => {
-    engine.handleSwitchWeapon(role);
+    dispatchPlayerAction(role, 'switch_weapon');
   },
   onUseItem: (role, slot) => {
-    engine.handleUseItem(role, slot);
+    dispatchPlayerAction(role, 'use_item', slot);
   },
   onTogglePause: () => {
+    if (engine.getMode() === 'online_p2p') return;
     engine.setPaused(!engine.isPaused());
   },
   onReturnMenu: () => {
+    if (engine.getMode() === 'online_p2p' || network.getActiveMatch()) {
+      network.leaveMatch();
+      network.connectLobby().catch(() => {});
+    }
     const st = ui.getSelectedStage();
     engine.startShowcase(st);
     ui.showMenu(st.id);
@@ -69,15 +145,31 @@ ui = new UIManager(uiRoot, STAGES, saveManager, {
     ui.showMenu(1);
     engine.startShowcase(STAGES[0]);
   },
+  onCreateOnlineRoom: (hostName, stageId, hostRole) => {
+    network.createPublicRoom(hostName, stageId, hostRole).catch(() => {});
+  },
+  onCancelOnlineRoom: () => {
+    network.cancelHostedRoom().catch(() => {});
+  },
+  onJoinOnlineRoom: (room, guestName) => {
+    network.joinPublicRoom(room, guestName).catch(() => {});
+  },
 });
 
 engine = new GameEngine(canvas, soundManager, {
   onHudUpdate: (snapshot) => {
     ui.updateHud(snapshot);
   },
+  onNetStateEmit: (netSnap) => {
+    network.sendStateSnapshot(netSnap);
+  },
   onMatchEnd: (summary) => {
+    const online = engine.getOnlineContext();
+    if (online?.isHost) {
+      network.sendMatchEnd(summary);
+    }
     saveManager.addCurrency(summary.goldEarned, summary.stonesEarned);
-    if (summary.won && summary.mode !== 'versus_2p') {
+    if (summary.won && summary.mode !== 'versus_2p' && summary.mode !== 'online_p2p') {
       summary.newlyUnlockedStage = saveManager.recordStageClear(
         summary.stageId,
         summary.elapsedSec,
@@ -91,19 +183,30 @@ engine = new GameEngine(canvas, soundManager, {
 // Start scenic 3D staircase showcase immediately on launch
 engine.startShowcase(STAGES[0]);
 
+// Cleanly advertise room closure on tab exit
+window.addEventListener('beforeunload', () => {
+  network.dispose();
+});
+
 // ==================== Keyboard & Mouse Controls ====================
 
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
   if (!engine.isRunning()) return;
 
+  // Ignore keyboard shortcuts if focus is inside an input field
+  const tag = (document.activeElement as HTMLElement | null)?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+  const mode: GameMode = engine.getMode();
+
   if (e.code === 'Escape') {
-    engine.setPaused(!engine.isPaused());
+    if (mode !== 'online_p2p') {
+      engine.setPaused(!engine.isPaused());
+    }
     return;
   }
   if (engine.isPaused()) return;
-
-  const mode: GameMode = engine.getMode();
 
   if (mode === 'versus_2p') {
     // Player 1 (Left Split-Screen, Chaser)
@@ -154,45 +257,46 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  // Single-player Campaign (P2 Leader or P1 Chaser)
-  const role: PlayerRole = mode === 'campaign_p1' ? 'p1' : 'p2';
+  // Single-player Campaign OR Online P2P Full-Screen View
+  const online = engine.getOnlineContext();
+  const role: PlayerRole = online ? online.localRole : mode === 'campaign_p1' ? 'p1' : 'p2';
   switch (e.code) {
     case 'KeyD':
     case 'ArrowRight':
     case 'ArrowUp':
     case 'Space':
       e.preventDefault();
-      engine.handleStepInput(role, 'straight');
+      dispatchPlayerAction(role, 'step_straight');
       break;
     case 'KeyA':
     case 'ArrowLeft':
     case 'ShiftLeft':
     case 'ShiftRight':
       e.preventDefault();
-      engine.handleStepInput(role, 'turn');
+      dispatchPlayerAction(role, 'step_turn');
       break;
     case 'KeyF':
     case 'KeyE':
     case 'KeyJ':
-      engine.handleAttackInput(role);
+      dispatchPlayerAction(role, 'attack');
       break;
     case 'KeyQ':
     case 'Tab':
       e.preventDefault();
-      engine.handleSwitchWeapon(role);
+      dispatchPlayerAction(role, 'switch_weapon');
       break;
     case 'Digit1':
-      engine.handleUseItem(role, 0);
+      dispatchPlayerAction(role, 'use_item', 0);
       break;
     case 'Digit2':
-      engine.handleUseItem(role, 1);
+      dispatchPlayerAction(role, 'use_item', 1);
       break;
     case 'Digit3':
-      engine.handleUseItem(role, 2);
+      dispatchPlayerAction(role, 'use_item', 2);
       break;
     case 'KeyR':
     case 'KeyK':
-      engine.handleUseItem(role);
+      dispatchPlayerAction(role, 'use_item');
       break;
   }
 });
@@ -202,11 +306,12 @@ canvas.addEventListener('mousedown', (e) => {
   if (!engine.isRunning() || engine.isPaused()) return;
   const mode = engine.getMode();
   if (mode === 'versus_2p') return;
-  const role: PlayerRole = mode === 'campaign_p1' ? 'p1' : 'p2';
+  const online = engine.getOnlineContext();
+  const role: PlayerRole = online ? online.localRole : mode === 'campaign_p1' ? 'p1' : 'p2';
   if (e.button === 0) {
-    engine.handleAttackInput(role);
+    dispatchPlayerAction(role, 'attack');
   } else if (e.button === 2) {
-    engine.handleUseItem(role);
+    dispatchPlayerAction(role, 'use_item');
   }
 });
 

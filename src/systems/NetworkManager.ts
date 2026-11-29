@@ -1,0 +1,446 @@
+import { joinRoom, type MessageAction, type RequestAction, type Room, type UserState } from 'trystero';
+import {
+  LobbyRoomAd,
+  MatchSummary,
+  NetStateSnapshot,
+  OnlineMatchContext,
+  PlayerRole,
+  RemoteActionPayload,
+} from '../types/game';
+
+const APP_ID = 'stepchase-online-p2p-v1';
+const PUBLIC_LOBBY_ROOM = 'stepchase-public-lobby-v1';
+
+interface RawRoomAd {
+  roomId: string;
+  hostName: string;
+  stageId: number;
+  hostRole: PlayerRole;
+  status: 'waiting' | 'full';
+  createdAt: number;
+}
+
+interface JoinRequest {
+  roomId: string;
+  guestName: string;
+}
+
+interface JoinResponse {
+  ok: boolean;
+  reason?: 'already_joined' | 'not_found';
+  message?: string;
+  matchRoomId?: string;
+  stageId?: number;
+  guestRole?: PlayerRole;
+  hostName?: string;
+}
+
+export interface NetworkCallbacks {
+  onLobbyUpdated: (rooms: LobbyRoomAd[], peerCount: number, connected: boolean) => void;
+  onNotice: (message: string, tone: 'info' | 'warn' | 'danger' | 'success') => void;
+  onHostingChanged: (hosting: LobbyRoomAd | null) => void;
+  onMatchReady: (ctx: OnlineMatchContext) => void;
+  onRemoteAction: (action: RemoteActionPayload) => void;
+  onStateSnapshot: (snapshot: NetStateSnapshot) => void;
+  onRemoteMatchEnd: (summary: MatchSummary) => void;
+  onOpponentDisconnected: (reason: string) => void;
+  onPingUpdate: (pingMs: number) => void;
+}
+
+/**
+ * Serverless WebRTC P2P Lobby & Match Manager using Trystero.
+ * - Public lobby automatically advertises waiting rooms via distributed UserState
+ * - First-come-first-served Host RPC lock rejects duplicate joiners and removes full rooms
+ * - Dedicated 2-player WebRTC match room handles low-latency gameplay sync
+ */
+export class NetworkManager {
+  private callbacks: NetworkCallbacks;
+
+  // Lobby room state
+  private lobbyRoom: Room | null = null;
+  private lobbyConnected = false;
+  private selfLobbyPeerId = '';
+  private roomAdState: UserState<RawRoomAd | null> | null = null;
+  private joinRpc: RequestAction<JoinRequest, JoinResponse> | null = null;
+  private discoveredRooms = new Map<string, LobbyRoomAd>(); // keyed by hostPeerId
+  private hostedAd: LobbyRoomAd | null = null;
+  private joiningInFlight = false;
+
+  // Dedicated 1:1 Match room state
+  private matchRoom: Room | null = null;
+  private activeMatch: OnlineMatchContext | null = null;
+  private opponentPeerId: string | null = null;
+  private inputAction: MessageAction<RemoteActionPayload> | null = null;
+  private stateAction: MessageAction<NetStateSnapshot> | null = null;
+  private endAction: MessageAction<MatchSummary> | null = null;
+  private pingTimer: number | null = null;
+  private connectTimeout: number | null = null;
+
+  constructor(callbacks: NetworkCallbacks) {
+    this.callbacks = callbacks;
+  }
+
+  async connectLobby(): Promise<void> {
+    if (this.lobbyRoom) {
+      this.emitLobby();
+      return;
+    }
+
+    const room = joinRoom(
+      {
+        appId: APP_ID,
+        identity: 'none',
+        relayConfig: { warnOnRelayFailure: false },
+      },
+      PUBLIC_LOBBY_ROOM
+    );
+    this.lobbyRoom = room;
+
+    const adState = room.makeUserState<RawRoomAd | null>('room-ad', null);
+    this.roomAdState = adState;
+
+    const joinRpc = room.makeAction<JoinRequest, JoinResponse>('join-req', { kind: 'request' });
+    this.joinRpc = joinRpc;
+
+    room.onPeerJoin(() => {
+      this.emitLobby();
+    });
+
+    room.onPeerLeave(({ peerId }) => {
+      if (this.discoveredRooms.delete(peerId)) {
+        this.emitLobby();
+      } else {
+        this.emitLobby();
+      }
+    });
+
+    // Receive live room advertisements & automatic removals across the public lobby
+    adState.onChange(
+      (value, ctx) => {
+        if (ctx.self) return;
+        if (!value || ctx.removed || !ctx.online || value.status !== 'waiting') {
+          this.discoveredRooms.delete(ctx.peerId);
+        } else {
+          this.discoveredRooms.set(ctx.peerId, {
+            roomId: value.roomId,
+            hostPeerId: ctx.peerId,
+            hostName: value.hostName,
+            stageId: value.stageId,
+            hostRole: value.hostRole,
+            status: value.status,
+            createdAt: value.createdAt,
+          });
+        }
+        this.emitLobby();
+      },
+      { replay: true }
+    );
+
+    // Host-side atomic first-come-first-served join lock
+    joinRpc.onRequest(async (req) => {
+      if (!this.hostedAd || this.hostedAd.roomId !== req.roomId) {
+        return {
+          ok: false,
+          reason: 'not_found',
+          message: '방이 이미 종료되었거나 찾을 수 없습니다.',
+        };
+      }
+      if (this.hostedAd.status !== 'waiting') {
+        return {
+          ok: false,
+          reason: 'already_joined',
+          message: '이미 다른 사용자가 참가하여 대전이 시작된 방입니다.',
+        };
+      }
+
+      // Lock immediately BEFORE any await so concurrent clicks get rejected cleanly!
+      this.hostedAd = { ...this.hostedAd, status: 'full' };
+      const lockedRoom = this.hostedAd;
+      const guestRole: PlayerRole = lockedRoom.hostRole === 'p2' ? 'p1' : 'p2';
+
+      // Broadcast removal from public lobby immediately
+      this.callbacks.onHostingChanged(null);
+      adState.clear().catch(() => {});
+
+      const matchCtx: OnlineMatchContext = {
+        isHost: true,
+        localRole: lockedRoom.hostRole,
+        stageId: lockedRoom.stageId,
+        opponentName: req.guestName || '도전자',
+        roomId: lockedRoom.roomId,
+      };
+
+      // Open dedicated 1:1 WebRTC match room
+      this.enterMatchRoom(matchCtx);
+
+      return {
+        ok: true,
+        matchRoomId: lockedRoom.roomId,
+        stageId: lockedRoom.stageId,
+        guestRole,
+        hostName: lockedRoom.hostName,
+      };
+    });
+
+    try {
+      await room.ready;
+      const self = await room.getSelf();
+      this.selfLobbyPeerId = self.peerId;
+      this.lobbyConnected = true;
+      this.emitLobby();
+    } catch {
+      this.callbacks.onNotice('공용 로비 연결에 지연이 발생했습니다. 잠시 후 다시 시도해 주세요.', 'warn');
+    }
+  }
+
+  async createPublicRoom(hostName: string, stageId: number, hostRole: PlayerRole): Promise<void> {
+    if (!this.lobbyRoom) {
+      await this.connectLobby();
+    }
+    if (!this.roomAdState) return;
+
+    const code = Math.random().toString(36).slice(2, 8).toUpperCase();
+    const roomId = `match-${code}-${Date.now().toString(36)}`;
+    const ad: LobbyRoomAd = {
+      roomId,
+      hostPeerId: this.selfLobbyPeerId,
+      hostName: hostName.trim() || '방장',
+      stageId,
+      hostRole,
+      status: 'waiting',
+      createdAt: Date.now(),
+    };
+    this.hostedAd = ad;
+
+    await this.roomAdState.set({
+      roomId: ad.roomId,
+      hostName: ad.hostName,
+      stageId: ad.stageId,
+      hostRole: ad.hostRole,
+      status: 'waiting',
+      createdAt: ad.createdAt,
+    });
+
+    this.callbacks.onHostingChanged(ad);
+    this.callbacks.onNotice(
+      `공개 방 생성 완료! 다른 플레이어가 목록에서 클릭하면 자동으로 대전이 시작됩니다.`,
+      'success'
+    );
+  }
+
+  async cancelHostedRoom(): Promise<void> {
+    this.hostedAd = null;
+    if (this.roomAdState) {
+      await this.roomAdState.clear().catch(() => {});
+    }
+    this.callbacks.onHostingChanged(null);
+  }
+
+  async joinPublicRoom(roomAd: LobbyRoomAd, guestName: string): Promise<void> {
+    if (this.joiningInFlight) return;
+    if (!this.joinRpc || !this.lobbyRoom) {
+      this.callbacks.onNotice('로비 연결이 아직 준비되지 않았습니다.', 'warn');
+      return;
+    }
+
+    // Cancel own hosted room if user decides to join someone else's room
+    if (this.hostedAd) {
+      await this.cancelHostedRoom();
+    }
+
+    this.joiningInFlight = true;
+    this.callbacks.onNotice(`${roomAd.hostName}님의 방에 참가 요청 중...`, 'info');
+
+    try {
+      const res = await this.joinRpc.request(
+        {
+          roomId: roomAd.roomId,
+          guestName: guestName.trim() || '도전자',
+        },
+        {
+          target: roomAd.hostPeerId,
+          timeoutMs: 5500,
+        }
+      );
+
+      if (!res.ok || !res.matchRoomId || !res.guestRole) {
+        // Remove full/closed room from local list immediately and notify user
+        this.discoveredRooms.delete(roomAd.hostPeerId);
+        this.emitLobby();
+        this.callbacks.onNotice(
+          res.message || '이미 다른 사용자가 참가한 방입니다. 목록에서 제거되었습니다.',
+          'warn'
+        );
+        return;
+      }
+
+      // Accepted! Remove from list and connect to dedicated 1:1 P2P match room
+      this.discoveredRooms.delete(roomAd.hostPeerId);
+      this.emitLobby();
+
+      const matchCtx: OnlineMatchContext = {
+        isHost: false,
+        localRole: res.guestRole,
+        stageId: res.stageId ?? roomAd.stageId,
+        opponentName: res.hostName ?? roomAd.hostName,
+        roomId: res.matchRoomId,
+      };
+      this.enterMatchRoom(matchCtx);
+    } catch {
+      // Host disconnected or already closed the room -> remove & inform cleanly
+      this.discoveredRooms.delete(roomAd.hostPeerId);
+      this.emitLobby();
+      this.callbacks.onNotice(
+        '이미 다른 사용자가 참가했거나 방장이 방을 나갔습니다. 목록에서 제거되었습니다.',
+        'warn'
+      );
+    } finally {
+      this.joiningInFlight = false;
+    }
+  }
+
+  private enterMatchRoom(ctx: OnlineMatchContext): void {
+    this.leaveMatch();
+    this.activeMatch = ctx;
+    this.opponentPeerId = null;
+
+    const room = joinRoom(
+      {
+        appId: APP_ID,
+        identity: 'none',
+        maxUsers: 2,
+        relayConfig: { warnOnRelayFailure: false },
+      },
+      ctx.roomId
+    );
+    this.matchRoom = room;
+
+    this.inputAction = room.makeAction<RemoteActionPayload>('p-input');
+    this.stateAction = room.makeAction<NetStateSnapshot>('g-state');
+    this.endAction = room.makeAction<MatchSummary>('g-end');
+
+    this.inputAction.onMessage((payload) => {
+      if (this.activeMatch?.isHost) {
+        this.callbacks.onRemoteAction(payload);
+      }
+    });
+
+    this.stateAction.onMessage((snapshot) => {
+      if (this.activeMatch && !this.activeMatch.isHost) {
+        this.callbacks.onStateSnapshot(snapshot);
+      }
+    });
+
+    this.endAction.onMessage((summary) => {
+      if (this.activeMatch && !this.activeMatch.isHost) {
+        this.callbacks.onRemoteMatchEnd(summary);
+      }
+    });
+
+    room.onPeerJoin(({ peerId }) => {
+      if (this.opponentPeerId) return;
+      this.opponentPeerId = peerId;
+      if (this.connectTimeout !== null) {
+        window.clearTimeout(this.connectTimeout);
+        this.connectTimeout = null;
+      }
+      this.callbacks.onNotice(`${ctx.opponentName}님과 P2P 연결 완료! 대전을 시작합니다.`, 'success');
+      this.callbacks.onMatchReady(ctx);
+      this.startPingLoop();
+    });
+
+    room.onPeerLeave(({ peerId }) => {
+      if (peerId === this.opponentPeerId && this.activeMatch) {
+        this.opponentPeerId = null;
+        this.stopPingLoop();
+        this.callbacks.onOpponentDisconnected('상대 플레이어의 연결이 끊어졌습니다.');
+      }
+    });
+
+    // Guard against NAT / firewall connection hang
+    this.connectTimeout = window.setTimeout(() => {
+      if (!this.opponentPeerId && this.activeMatch) {
+        this.leaveMatch();
+        this.callbacks.onOpponentDisconnected(
+          'P2P 직접 연결 시간이 초과되었습니다. 네트워크(방화벽) 환경을 확인 후 다시 시도해 주세요.'
+        );
+      }
+    }, 15000);
+  }
+
+  private startPingLoop(): void {
+    this.stopPingLoop();
+    this.pingTimer = window.setInterval(async () => {
+      if (!this.matchRoom || !this.opponentPeerId) return;
+      try {
+        const ms = await this.matchRoom.ping(this.opponentPeerId);
+        if (Number.isFinite(ms)) {
+          this.callbacks.onPingUpdate(Math.round(ms));
+        }
+      } catch {
+        // ignore transient ping error
+      }
+    }, 2200);
+  }
+
+  private stopPingLoop(): void {
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
+  sendGuestAction(action: RemoteActionPayload): void {
+    if (!this.inputAction || !this.opponentPeerId) return;
+    this.inputAction.send(action, { target: this.opponentPeerId }).catch(() => {});
+  }
+
+  sendStateSnapshot(snapshot: NetStateSnapshot): void {
+    if (!this.stateAction || !this.opponentPeerId) return;
+    this.stateAction.send(snapshot, { target: this.opponentPeerId }).catch(() => {});
+  }
+
+  sendMatchEnd(summary: MatchSummary): void {
+    if (!this.endAction || !this.opponentPeerId) return;
+    this.endAction.send(summary, { target: this.opponentPeerId }).catch(() => {});
+  }
+
+  getActiveMatch(): OnlineMatchContext | null {
+    return this.activeMatch;
+  }
+
+  leaveMatch(): void {
+    this.stopPingLoop();
+    if (this.connectTimeout !== null) {
+      window.clearTimeout(this.connectTimeout);
+      this.connectTimeout = null;
+    }
+    this.hostedAd = null;
+    this.activeMatch = null;
+    this.opponentPeerId = null;
+    this.inputAction = null;
+    this.stateAction = null;
+    this.endAction = null;
+    if (this.matchRoom) {
+      this.matchRoom.leave().catch(() => {});
+      this.matchRoom = null;
+    }
+    this.callbacks.onHostingChanged(null);
+  }
+
+  private emitLobby(): void {
+    const rooms = Array.from(this.discoveredRooms.values())
+      .filter((r) => r.status === 'waiting')
+      .sort((a, b) => b.createdAt - a.createdAt);
+    const peerCount = this.lobbyRoom ? Object.keys(this.lobbyRoom.getPeers()).length + 1 : 0;
+    this.callbacks.onLobbyUpdated(rooms, peerCount, this.lobbyConnected);
+  }
+
+  dispose(): void {
+    this.leaveMatch();
+    if (this.lobbyRoom) {
+      this.lobbyRoom.leave().catch(() => {});
+      this.lobbyRoom = null;
+    }
+  }
+}

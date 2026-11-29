@@ -187,9 +187,15 @@ button {
 
 .mode-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 8px;
   margin-bottom: 14px;
+}
+
+@media (max-width: 760px) {
+  .mode-tabs {
+    grid-template-columns: repeat(2, 1fr);
+  }
 }
 
 .mode-tab {
@@ -1031,3 +1037,196 @@ kbd {
 .modal-actions .cta-start {
   grid-column: span 2;
 }
+
+/* ==================== Online Public Lobby UI ==================== */
+.online-lobby-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lobby-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lobby-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #6ee7b7;
+}
+
+.lobby-dot::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #10b981;
+  box-shadow: 0 0 10px #10b981;
+}
+
+.lobby-dot.connecting {
+  color: #fde047;
+}
+
+.lobby-dot.connecting::before {
+  background: #facc15;
+  box-shadow: 0 0 10px #facc15;
+}
+
+.lobby-notice {
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.lobby-notice.info {
+  background: rgba(14, 116, 144, 0.38);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  color: #e0f2fe;
+}
+
+.lobby-notice.success {
+  background: rgba(6, 95, 70, 0.42);
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  color: #d1fae5;
+}
+
+.lobby-notice.warn {
+  background: rgba(180, 83, 9, 0.45);
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  color: #fef3c7;
+}
+
+.lobby-notice.danger {
+  background: rgba(159, 18, 57, 0.48);
+  border: 1px solid rgba(251, 113, 133, 0.7);
+  color: #ffe4e6;
+}
+
+.lobby-config-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.nick-input {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  outline: none;
+}
+
+.nick-input:focus {
+  border-color: var(--accent-sky);
+}
+
+.role-toggle {
+  display: inline-flex;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.role-toggle button {
+  padding: 8px 11px;
+  font-size: 12px;
+  font-weight: 800;
+  background: rgba(255, 255, 255, 0.04);
+  color: #cbd5e1;
+}
+
+.role-toggle button.active {
+  background: linear-gradient(135deg, #0284c7, #2563eb);
+  color: #ffffff;
+}
+
+.hosting-banner {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.2), rgba(56, 189, 248, 0.18));
+  border: 1px solid rgba(52, 211, 153, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.room-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.room-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  transition: border-color 0.14s ease, transform 0.12s ease;
+}
+
+.room-item:hover {
+  border-color: var(--accent-sky);
+  transform: translateY(-1px);
+}
+
+.room-item-info strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 800;
+}
+
+.room-item-info span {
+  display: block;
+  font-size: 11.5px;
+  color: #94a3b8;
+  margin-top: 2px;
+}
+
+.join-btn {
+  padding: 8px 14px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 800;
+  background: linear-gradient(135deg, #0ea5e9, #f97316);
+  color: #ffffff;
+  white-space: nowrap;
+}
+
+.join-btn:hover {
+  filter: brightness(1.1);
+}
+
+.empty-rooms {
+  padding: 18px 12px;
+  border-radius: 12px;
+  border: 1px dashed rgba(255, 255, 255, 0.16);
+  text-align: center;
+  font-size: 12.5px;
+  color: #94a3b8;
+  line-height: 1.5;
+}
+

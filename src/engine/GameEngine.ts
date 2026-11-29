@@ -5,7 +5,11 @@ import {
   HudSnapshot,
   ItemType,
   MatchSummary,
+  NetEntityState,
+  NetStateSnapshot,
+  OnlineMatchContext,
   PlayerRole,
+  RemoteActionPayload,
   StageConfig,
   WeaponType,
 } from '../types/game';
@@ -52,6 +56,7 @@ interface PlayerRuntime {
 export interface EngineCallbacks {
   onHudUpdate: (snapshot: HudSnapshot) => void;
   onMatchEnd: (summary: MatchSummary) => void;
+  onNetStateEmit?: (snapshot: NetStateSnapshot) => void;
 }
 
 export class GameEngine {
@@ -80,6 +85,19 @@ export class GameEngine {
   private boulders: RollingBoulderEntity[] = [];
   private traps: IceTrapEntity[] = [];
   private pickups: ItemPickupEntity[] = [];
+
+  // Online P2P state
+  private onlineCtx: OnlineMatchContext | null = null;
+  private onlinePingMs: number | null = null;
+  private nextNetId = 1;
+  private netIds = new WeakMap<object, number>();
+  private guestChasers = new Map<number, ChaserMob>();
+  private guestDescenders = new Map<number, DescenderMob>();
+  private guestProjectiles = new Map<number, ProjectileEntity>();
+  private guestBoulders = new Map<number, RollingBoulderEntity>();
+  private guestTraps = new Map<number, IceTrapEntity>();
+  private guestPickups = new Map<number, ItemPickupEntity>();
+  private lastGuestSnapshot: NetStateSnapshot | null = null;
 
   // Match loop timers
   private rafId = 0;
@@ -182,6 +200,8 @@ export class GameEngine {
   startMatch(stage: StageConfig, mode: GameMode, stats: ComputedStats): void {
     this.clearScene();
     this.showcaseMode = false;
+    this.onlineCtx = null;
+    this.onlinePingMs = null;
     this.stage = stage;
     this.mode = mode;
     this.stats = stats;
@@ -237,6 +257,545 @@ export class GameEngine {
     this.snapCameras();
     this.showBanner(`${stage.phaseTag} — ${stage.name}`, 'info', 3.0);
     this.emitHud();
+  }
+
+  /**
+   * Starts an online P2P 1v1 match where each player gets their own full-screen low-angle view.
+   * Host runs authoritative simulation; Guest sends inputs and interpolates received snapshots.
+   */
+  startOnlineMatch(stage: StageConfig, ctx: OnlineMatchContext, stats: ComputedStats): void {
+    this.clearScene();
+    this.showcaseMode = false;
+    this.onlineCtx = ctx;
+    this.onlinePingMs = null;
+    this.stage = stage;
+    this.mode = 'online_p2p';
+    this.stats = stats;
+    this.running = true;
+    this.paused = false;
+    this.elapsedSec = 0;
+    this.kills = 0;
+    this.descenderSpawnTimer = 2.6;
+    this.bossSpawned = false;
+    this.enrageTriggered = false;
+    this.enrageTimer = 0;
+
+    this.sky = new SkyAndClouds(this.scene, stage.theme);
+    this.stairs = new StairBuilder(stage);
+    this.scene.add(this.stairs.group);
+    this.particles = new ParticleSystem(this.scene);
+
+    const p1Char = new ProceduralCharacter(P1_PALETTE, '#fb923c');
+    const p2Char = new ProceduralCharacter(P2_PALETTE, '#38bdf8');
+    this.scene.add(p1Char.root);
+    this.scene.add(p2Char.root);
+
+    const n1 = this.stairs.getNode(stage.p1StartStep)!;
+    const n2 = this.stairs.getNode(stage.p2StartStep)!;
+    p1Char.placeImmediately(new THREE.Vector3(n1.x, n1.y, n1.z), n1.yaw);
+    p2Char.placeImmediately(new THREE.Vector3(n2.x, n2.y, n2.z), n2.yaw);
+
+    this.p1 = this.createPlayerRuntime('p1', p1Char, stage.p1StartStep, false, stats.itemSlots);
+    this.p2 = this.createPlayerRuntime('p2', p2Char, stage.p2StartStep, false, stats.itemSlots);
+
+    if (ctx.isHost) {
+      if (stage.itemsEnabled && stage.availableItems.length > 0) {
+        this.p2.items[0] = stage.availableItems[0];
+        this.p1.items[0] = stage.availableItems[0];
+        this.spawnStageItemPickups(stage);
+      }
+      for (let i = 0; i < stage.chaser.count; i++) {
+        const startIdx = stage.chaserStartStep - i * 5;
+        const mob = new ChaserMob(startIdx, stage.chaser.baseSpeed, i);
+        this.scene.add(mob.root);
+        this.chasers.push(mob);
+      }
+    }
+
+    this.snapCameras();
+    const roleLabel = ctx.localRole === 'p2' ? '선두(P2)' : '추격자(P1)';
+    this.showBanner(`🌐 온라인 대전 시작! 내 역할: ${roleLabel} vs ${ctx.opponentName}`, 'info', 3.2);
+    this.emitHud();
+    if (ctx.isHost) {
+      this.callbacks.onNetStateEmit?.(this.buildNetSnapshot());
+    }
+  }
+
+  getOnlineContext(): OnlineMatchContext | null {
+    return this.onlineCtx;
+  }
+
+  setOnlinePing(pingMs: number): void {
+    this.onlinePingMs = pingMs;
+  }
+
+  applyRemoteAction(payload: RemoteActionPayload): void {
+    if (!this.running || !this.onlineCtx?.isHost) return;
+    const remoteRole: PlayerRole = this.onlineCtx.localRole === 'p2' ? 'p1' : 'p2';
+    const player = remoteRole === 'p1' ? this.p1 : this.p2;
+    if (!player || !player.alive) return;
+
+    if (payload.kind === 'step') {
+      this.executeStep(player, payload.action);
+    } else if (payload.kind === 'attack') {
+      this.fireWeapon(player);
+    } else if (payload.kind === 'switch_weapon') {
+      player.weapon = player.weapon === 'sling' ? 'piercing' : 'sling';
+    } else if (payload.kind === 'use_item') {
+      this.useSabotageItem(player, payload.slot);
+    }
+  }
+
+  applyNetSnapshot(snap: NetStateSnapshot): void {
+    if (!this.running || !this.onlineCtx || this.onlineCtx.isHost || !this.stairs || !this.p1 || !this.p2) {
+      return;
+    }
+
+    this.lastGuestSnapshot = snap;
+    this.elapsedSec = snap.elapsedSec;
+    this.kills = snap.kills;
+    this.bannerText = snap.bannerText;
+    this.bannerTone = snap.bannerTone;
+
+    // Sync P1 & P2 animations
+    this.syncGuestPlayer(this.p1, snap.p1);
+    this.syncGuestPlayer(this.p2, snap.p2);
+    this.p2.shieldHp = snap.p2.shieldHp;
+    this.p2.maxShieldHp = snap.p2.maxShieldHp;
+
+    // Sync dynamic world entities
+    this.syncGuestChasers(snap.chasers);
+    this.syncGuestDescenders(snap.descenders);
+    this.syncGuestProjectiles(snap.projectiles);
+    this.syncGuestBoulders(snap.boulders);
+    this.syncGuestTraps(snap.traps);
+    this.syncGuestPickups(snap.pickups);
+
+    this.emitGuestHud(snap);
+  }
+
+  finishRemoteMatch(summary: MatchSummary): void {
+    if (!this.running || !this.onlineCtx || this.onlineCtx.isHost) return;
+    this.running = false;
+    this.paused = false;
+
+    const won = summary.winner === this.onlineCtx.localRole;
+    if (won) this.sound.playVictory();
+    else this.sound.playDefeat();
+
+    const localized: MatchSummary = {
+      ...summary,
+      won,
+      mode: 'online_p2p',
+    };
+    this.callbacks.onMatchEnd(localized);
+  }
+
+  private getEntityNetId(obj: object): number {
+    let id = this.netIds.get(obj);
+    if (!id) {
+      id = this.nextNetId++;
+      this.netIds.set(obj, id);
+    }
+    return id;
+  }
+
+  private syncGuestPlayer(
+    pl: PlayerRuntime,
+    net: NetStateSnapshot['p1']
+  ): void {
+    if (!this.stairs) return;
+    const prevStep = pl.step;
+    const wasStunned = pl.stunTimer > 0;
+    pl.step = net.step;
+    pl.alive = net.alive;
+    pl.character.root.visible = net.alive;
+    pl.combo = net.combo;
+    pl.weapon = net.weapon;
+    pl.items = [...net.items];
+    pl.stunTimer = net.stunned ? 0.3 : 0;
+    pl.slowTimer = net.slowed ? 0.5 : 0;
+    pl.smokeTimer = net.smoked ? 0.5 : 0;
+
+    if (net.step !== prevStep) {
+      const node = this.stairs.getNode(net.step);
+      if (node) {
+        const isLocal = this.onlineCtx?.localRole === pl.role;
+        const knockback = net.step < prevStep;
+        pl.character.startStepTo(
+          new THREE.Vector3(node.x, node.y, node.z),
+          node.yaw,
+          knockback ? 0.18 : 0.125
+        );
+        if (knockback) {
+          pl.character.triggerHit();
+          if (isLocal) {
+            this.sound.playStumble();
+            this.shake1 = Math.max(this.shake1, 0.45);
+          }
+        } else {
+          this.particles?.spawnStepDust(new THREE.Vector3(node.x, node.y, node.z));
+          if (isLocal) {
+            this.sound.playStep(net.combo);
+          }
+        }
+      }
+    }
+
+    if (net.stunned && !wasStunned) {
+      pl.character.triggerStumble(0.35);
+      if (this.onlineCtx?.localRole === pl.role) {
+        this.sound.playStumble();
+        this.shake1 = Math.max(this.shake1, 0.3);
+      }
+    }
+  }
+
+  private syncGuestChasers(items: NetEntityState[]): void {
+    const aliveIds = new Set<number>();
+    for (const st of items) {
+      aliveIds.add(st.id);
+      let mob = this.guestChasers.get(st.id);
+      if (!mob) {
+        mob = new ChaserMob(st.step, this.stage?.chaser.baseSpeed ?? 2, this.guestChasers.size);
+        this.scene.add(mob.root);
+        this.guestChasers.set(st.id, mob);
+      }
+      mob.stepFloat = THREE.MathUtils.lerp(mob.stepFloat, st.step, 0.45);
+      mob.enraged = Boolean(st.enraged);
+      mob.stunTimer = st.stunned ? 0.2 : 0;
+    }
+    for (const [id, mob] of this.guestChasers) {
+      if (!aliveIds.has(id)) {
+        this.scene.remove(mob.root);
+        this.guestChasers.delete(id);
+      }
+    }
+  }
+
+  private syncGuestDescenders(items: NetEntityState[]): void {
+    const aliveIds = new Set<number>();
+    for (const st of items) {
+      aliveIds.add(st.id);
+      let dm = this.guestDescenders.get(st.id);
+      if (!dm) {
+        dm = new DescenderMob(
+          st.step,
+          this.stage?.descender.baseSpeed ?? 1.5,
+          st.maxHp ?? 1,
+          Boolean(st.isBoss),
+          st.maxShield ?? 0
+        );
+        this.scene.add(dm.root);
+        this.guestDescenders.set(st.id, dm);
+      }
+      if ((st.hp ?? dm.hp) < dm.hp || (st.shield ?? dm.shield) < dm.shield) {
+        dm.hitFlash = 0.14;
+      }
+      dm.stepFloat = THREE.MathUtils.lerp(dm.stepFloat, st.step, 0.45);
+      dm.hp = st.hp ?? dm.hp;
+      dm.shield = st.shield ?? dm.shield;
+      dm.chargeTelegraph = st.charging ? 0.5 : 0;
+    }
+    for (const [id, dm] of this.guestDescenders) {
+      if (!aliveIds.has(id)) {
+        this.particles?.spawnBurst(dm.root.position.clone().add(new THREE.Vector3(0, 1, 0)), '#facc15', 14, 5.2, 0.9);
+        this.scene.remove(dm.root);
+        this.guestDescenders.delete(id);
+      }
+    }
+  }
+
+  private syncGuestProjectiles(items: NetEntityState[]): void {
+    const aliveIds = new Set<number>();
+    for (const st of items) {
+      aliveIds.add(st.id);
+      let proj = this.guestProjectiles.get(st.id);
+      if (!proj) {
+        proj = new ProjectileEntity('p2', st.weaponType ?? 'sling', st.step, 1, 28, 1);
+        this.scene.add(proj.mesh);
+        this.guestProjectiles.set(st.id, proj);
+      }
+      proj.stepFloat = st.step;
+    }
+    for (const [id, proj] of this.guestProjectiles) {
+      if (!aliveIds.has(id)) {
+        this.scene.remove(proj.mesh);
+        this.guestProjectiles.delete(id);
+      }
+    }
+  }
+
+  private syncGuestBoulders(items: NetEntityState[]): void {
+    const aliveIds = new Set<number>();
+    for (const st of items) {
+      aliveIds.add(st.id);
+      let b = this.guestBoulders.get(st.id);
+      if (!b) {
+        b = new RollingBoulderEntity('p2', st.step, 4);
+        this.scene.add(b.mesh);
+        this.guestBoulders.set(st.id, b);
+        this.sound.playBoulder();
+      }
+      b.stepFloat = st.step;
+    }
+    for (const [id, b] of this.guestBoulders) {
+      if (!aliveIds.has(id)) {
+        this.scene.remove(b.mesh);
+        this.guestBoulders.delete(id);
+      }
+    }
+  }
+
+  private syncGuestTraps(items: NetEntityState[]): void {
+    if (!this.stairs) return;
+    const aliveIds = new Set<number>();
+    for (const st of items) {
+      aliveIds.add(st.id);
+      if (!this.guestTraps.has(st.id)) {
+        const node = this.stairs.getNode(Math.round(st.step));
+        if (node) {
+          const trap = new IceTrapEntity(
+            'p2',
+            node.index,
+            new THREE.Vector3(node.x, node.y, node.z),
+            node.yaw,
+            0.5,
+            4
+          );
+          this.scene.add(trap.mesh);
+          this.guestTraps.set(st.id, trap);
+        }
+      }
+    }
+    for (const [id, trap] of this.guestTraps) {
+      if (!aliveIds.has(id)) {
+        this.scene.remove(trap.mesh);
+        this.guestTraps.delete(id);
+      }
+    }
+  }
+
+  private syncGuestPickups(items: NetEntityState[]): void {
+    if (!this.stairs) return;
+    const aliveIds = new Set<number>();
+    for (const st of items) {
+      aliveIds.add(st.id);
+      if (!this.guestPickups.has(st.id)) {
+        const node = this.stairs.getNode(Math.round(st.step));
+        if (node) {
+          const pk = new ItemPickupEntity(
+            node.index,
+            st.itemType ?? 'boulder',
+            new THREE.Vector3(node.x, node.y, node.z)
+          );
+          this.scene.add(pk.mesh);
+          this.guestPickups.set(st.id, pk);
+        }
+      }
+    }
+    for (const [id, pk] of this.guestPickups) {
+      if (!aliveIds.has(id)) {
+        this.scene.remove(pk.mesh);
+        this.guestPickups.delete(id);
+      }
+    }
+  }
+
+  private updateGuestVisuals(dt: number): void {
+    if (!this.stairs || !this.sky || !this.p1 || !this.p2 || !this.stage) return;
+
+    this.p1.character.setStatusVisuals(this.p1.slowTimer > 0, false);
+    this.p2.character.setStatusVisuals(this.p2.slowTimer > 0, this.p2.shieldHp > 0 && this.stage.descender.enabled);
+    this.p1.character.update(dt);
+    this.p2.character.update(dt);
+
+    for (const mob of this.guestChasers.values()) {
+      const sampled = this.stairs.samplePath(mob.stepFloat, this.tmpPos);
+      mob.updateVisual(dt, this.tmpPos, sampled.yaw, mob.enraged ? 1.4 : 1.0);
+    }
+    for (const dm of this.guestDescenders.values()) {
+      const sampled = this.stairs.samplePath(dm.stepFloat, this.tmpPos);
+      dm.updateVisual(dt, this.tmpPos, sampled.yaw);
+    }
+    for (const proj of this.guestProjectiles.values()) {
+      const sampled = this.stairs.samplePath(proj.stepFloat, this.tmpPos);
+      proj.updateVisual(dt, this.tmpPos, sampled.yaw);
+    }
+    for (const b of this.guestBoulders.values()) {
+      const sampled = this.stairs.samplePath(b.stepFloat, this.tmpPos);
+      b.updateVisual(dt, this.tmpPos, sampled.yaw);
+    }
+    for (const trap of this.guestTraps.values()) {
+      trap.update(dt);
+    }
+    for (const pk of this.guestPickups.values()) {
+      pk.update(dt);
+    }
+
+    this.stairs.update(dt, Math.max(this.p1.step, this.p2.step));
+    this.particles?.update(dt);
+    const camTarget = this.getCameraTargetPlayer();
+    if (camTarget) {
+      this.sky.update(dt, camTarget.character.worldPos);
+    }
+    this.updateCameras(dt);
+  }
+
+  private buildNetSnapshot(): NetStateSnapshot {
+    const p1 = this.p1!;
+    const p2 = this.p2!;
+    const stats = this.stats!;
+    return {
+      elapsedSec: this.elapsedSec,
+      kills: this.kills,
+      chaserEnraged: this.enrageTimer > 0,
+      bannerText: this.bannerText,
+      bannerTone: this.bannerTone,
+      p1: {
+        step: p1.step,
+        alive: p1.alive,
+        combo: p1.combo,
+        stunned: p1.stunTimer > 0,
+        slowed: p1.slowTimer > 0,
+        smoked: p1.smokeTimer > 0,
+        weapon: p1.weapon,
+        slingCdRatio: Math.min(1, p1.slingCd / Math.max(0.01, stats.slingCooldown)),
+        piercingCdRatio: Math.min(1, p1.piercingCd / Math.max(0.01, stats.piercingCooldown)),
+        items: [...p1.items],
+        itemCdRatio: Math.min(1, p1.itemUseCd / Math.max(0.01, 1.1 * stats.sabotageCooldownMult)),
+      },
+      p2: {
+        step: p2.step,
+        alive: p2.alive,
+        combo: p2.combo,
+        stunned: p2.stunTimer > 0,
+        slowed: p2.slowTimer > 0,
+        smoked: p2.smokeTimer > 0,
+        weapon: p2.weapon,
+        slingCdRatio: Math.min(1, p2.slingCd / Math.max(0.01, stats.slingCooldown)),
+        piercingCdRatio: Math.min(1, p2.piercingCd / Math.max(0.01, stats.piercingCooldown)),
+        items: [...p2.items],
+        itemCdRatio: Math.min(1, p2.itemUseCd / Math.max(0.01, 1.1 * stats.sabotageCooldownMult)),
+        shieldHp: p2.shieldHp,
+        maxShieldHp: p2.maxShieldHp,
+      },
+      chasers: this.chasers.map((c) => ({
+        id: this.getEntityNetId(c),
+        step: Number(c.stepFloat.toFixed(2)),
+        enraged: c.enraged,
+        stunned: c.stunTimer > 0,
+        slowed: c.slowTimer > 0,
+      })),
+      descenders: this.descenders.map((d) => ({
+        id: this.getEntityNetId(d),
+        step: Number(d.stepFloat.toFixed(2)),
+        isBoss: d.isBoss,
+        hp: d.hp,
+        maxHp: d.maxHp,
+        shield: d.shield,
+        maxShield: d.maxShield,
+        charging: d.chargeTelegraph > 0 || d.chargeBurst > 0,
+      })),
+      projectiles: this.projectiles.map((p) => ({
+        id: this.getEntityNetId(p),
+        step: Number(p.stepFloat.toFixed(2)),
+        weaponType: p.type,
+      })),
+      boulders: this.boulders.map((b) => ({
+        id: this.getEntityNetId(b),
+        step: Number(b.stepFloat.toFixed(2)),
+      })),
+      traps: this.traps.map((t) => ({
+        id: this.getEntityNetId(t),
+        step: t.stepIndex,
+      })),
+      pickups: this.pickups
+        .filter((pk) => !pk.collected)
+        .map((pk) => ({
+          id: this.getEntityNetId(pk),
+          step: pk.stepIndex,
+          itemType: pk.type,
+        })),
+    };
+  }
+
+  private emitGuestHud(net: NetStateSnapshot): void {
+    if (!this.stage || !this.stairs || !this.onlineCtx) return;
+    const next1 = this.stairs.getNode(net.p1.step + 1);
+    const next2 = this.stairs.getNode(net.p2.step + 1);
+    const boss = net.descenders.find((d) => d.isBoss) ?? null;
+
+    const snap: HudSnapshot = {
+      stage: this.stage,
+      mode: 'online_p2p',
+      paused: false,
+      elapsedSec: net.elapsedSec,
+      p1Step: net.p1.step,
+      p2Step: net.p2.step,
+      p1Alive: net.p1.alive,
+      p1Combo: net.p1.combo,
+      p2Combo: net.p2.combo,
+      p1Stunned: net.p1.stunned,
+      p2Stunned: net.p2.stunned,
+      p1Slowed: net.p1.slowed,
+      p2Slowed: net.p2.slowed,
+      p1Smoked: net.p1.smoked,
+      p2Smoked: net.p2.smoked,
+      p1Weapon: net.p1.weapon,
+      p2Weapon: net.p2.weapon,
+      p1SlingCdRatio: net.p1.slingCdRatio,
+      p1PiercingCdRatio: net.p1.piercingCdRatio,
+      p2SlingCdRatio: net.p2.slingCdRatio,
+      p2PiercingCdRatio: net.p2.piercingCdRatio,
+      p1Items: [...net.p1.items],
+      p2Items: [...net.p2.items],
+      p1ItemCdRatio: net.p1.itemCdRatio,
+      p2ItemCdRatio: net.p2.itemCdRatio,
+      p2ShieldHp: net.p2.shieldHp,
+      p2MaxShieldHp: net.p2.maxShieldHp,
+      kills: net.kills,
+      chaserSteps: net.chasers.map((c) => Math.round(c.step)),
+      chaserEnraged: net.chaserEnraged,
+      descenderSteps: net.descenders.map((d) => ({
+        step: Math.round(d.step),
+        isBoss: Boolean(d.isBoss),
+        hp: d.hp ?? 1,
+        maxHp: d.maxHp ?? 1,
+        shield: d.shield ?? 0,
+      })),
+      trapSteps: net.traps.map((t) => ({ step: Math.round(t.step), type: 'ice_trap' })),
+      boulderSteps: net.boulders.map((b) => Math.round(b.step)),
+      bannerText: net.bannerText,
+      bannerTone: net.bannerTone,
+      nextTurnHintP1: next1?.requiresTurn ? 'turn' : 'straight',
+      nextTurnHintP2: next2?.requiresTurn ? 'turn' : 'straight',
+      activeBoss: boss
+        ? {
+            name: '천공 수호자 아크론',
+            hp: boss.hp ?? 1,
+            maxHp: boss.maxHp ?? 1,
+            shield: boss.shield ?? 0,
+            maxShield: boss.maxShield ?? 0,
+            charging: Boolean(boss.charging),
+          }
+        : null,
+      onlineInfo: {
+        localRole: this.onlineCtx.localRole,
+        opponentName: this.onlineCtx.opponentName,
+        isHost: false,
+        pingMs: this.onlinePingMs,
+      },
+    };
+    this.callbacks.onHudUpdate(snap);
+  }
+
+  private getCameraTargetPlayer(): PlayerRuntime | null {
+    if (!this.p1 || !this.p2) return null;
+    if (this.mode === 'online_p2p' && this.onlineCtx) {
+      return this.onlineCtx.localRole === 'p1' ? this.p1 : this.p2;
+    }
+    return this.mode === 'campaign_p1' ? this.p1 : this.p2;
   }
 
   private createPlayerRuntime(
@@ -344,6 +903,14 @@ export class GameEngine {
     this.useSabotageItem(player, slotIndex);
   }
 
+  private isLocalFeedbackPlayer(player: PlayerRuntime): boolean {
+    if (player.isAI) return false;
+    if (this.mode === 'online_p2p' && this.onlineCtx) {
+      return player.role === this.onlineCtx.localRole;
+    }
+    return true;
+  }
+
   private executeStep(player: PlayerRuntime, action: 'straight' | 'turn'): void {
     if (!this.stairs || !this.stage || !this.stats) return;
     if (player.stunTimer > 0 || player.stepCooldown > 0) return;
@@ -358,7 +925,7 @@ export class GameEngine {
       player.stunTimer = penalty;
       player.combo = 0;
       player.character.triggerStumble(penalty);
-      if (!player.isAI) {
+      if (this.isLocalFeedbackPlayer(player)) {
         this.sound.playStumble();
         this.addCameraShake(player.role, 0.35);
       }
@@ -387,7 +954,7 @@ export class GameEngine {
     const animDur = player.slowTimer > 0 ? 0.24 : 0.135;
     player.character.startStepTo(new THREE.Vector3(nextNode.x, nextNode.y, nextNode.z), nextNode.yaw, animDur);
 
-    if (!player.isAI) {
+    if (this.isLocalFeedbackPlayer(player)) {
       this.sound.playStep(player.combo);
     }
     this.particles?.spawnStepDust(
@@ -556,6 +1123,10 @@ export class GameEngine {
     if (this.mode === 'versus_2p') {
       if (role === 'p1') this.shake1 = Math.max(this.shake1, amount);
       else this.shake2 = Math.max(this.shake2, amount);
+    } else if (this.mode === 'online_p2p' && this.onlineCtx) {
+      if (role === this.onlineCtx.localRole) {
+        this.shake1 = Math.max(this.shake1, amount);
+      }
     } else {
       this.shake1 = Math.max(this.shake1, amount);
     }
@@ -575,7 +1146,11 @@ export class GameEngine {
     }
 
     if (this.running && !this.paused) {
-      this.updateGame(dt);
+      if (this.onlineCtx && !this.onlineCtx.isHost) {
+        this.updateGuestVisuals(dt);
+      } else {
+        this.updateGame(dt);
+      }
     } else if (this.sky && this.p2) {
       this.sky.update(dt * 0.35, this.p2.character.worldPos);
     }
@@ -971,7 +1546,7 @@ export class GameEngine {
     this.stairs.update(dt, Math.max(this.p1.step, this.p2.step));
     this.particles?.update(dt);
 
-    const primaryPlayer = this.mode === 'campaign_p1' ? this.p1 : this.p2;
+    const primaryPlayer = this.getCameraTargetPlayer() ?? this.p2;
     this.sky.update(dt, primaryPlayer.character.worldPos);
 
     // 7. Update Low-Angle 3rd-Person Cameras
@@ -980,11 +1555,14 @@ export class GameEngine {
     // 8. Check Win / Lose conditions
     this.checkWinConditions();
 
-    // 9. Throttled HUD broadcast (~20Hz)
+    // 9. Throttled HUD & Online State broadcast (~20Hz)
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.05) {
       this.hudEmitAccum = 0;
       this.emitHud();
+      if (this.onlineCtx?.isHost && this.running) {
+        this.callbacks.onNetStateEmit?.(this.buildNetSnapshot());
+      }
     }
   }
 
@@ -1063,7 +1641,7 @@ export class GameEngine {
         if (this.mode === 'campaign_p1') {
           this.finishMatch('p2', '하단 추격 몹에게 붙잡혀 탈락했습니다!');
           return;
-        } else if (this.mode === 'versus_2p') {
+        } else if (this.mode === 'versus_2p' || this.mode === 'online_p2p') {
           this.finishMatch('p2', 'P1이 하단 추격 몹에게 잡혀 탈락! P2 승리!');
           return;
         } else {
@@ -1088,7 +1666,12 @@ export class GameEngine {
     this.running = false;
     this.paused = false;
 
-    const userRole: PlayerRole = this.mode === 'campaign_p1' ? 'p1' : 'p2';
+    const userRole: PlayerRole =
+      this.mode === 'online_p2p' && this.onlineCtx
+        ? this.onlineCtx.localRole
+        : this.mode === 'campaign_p1'
+          ? 'p1'
+          : 'p2';
     const won = this.mode === 'versus_2p' ? true : winner === userRole;
 
     if (won) this.sound.playVictory();
@@ -1105,12 +1688,16 @@ export class GameEngine {
     let killBonusGold = 0;
     let timeBonusGold = 0;
 
-    if (won && this.mode !== 'versus_2p') {
+    if (won && this.mode !== 'versus_2p' && this.mode !== 'online_p2p') {
       distanceBonusGold = winner === 'p2' ? gapSteps * 8 : Math.max(0, targetSteps - this.p2.step) * 5;
       killBonusGold = this.kills * rewards.perKillGold;
       timeBonusGold = this.elapsedSec <= rewards.parTimeSec ? Math.round((rewards.parTimeSec - this.elapsedSec) * 4) : 0;
       goldEarned = rewards.baseGold + distanceBonusGold + killBonusGold + timeBonusGold;
       stonesEarned = rewards.baseStone + Math.floor(this.kills / 3);
+    } else if (this.mode === 'online_p2p') {
+      killBonusGold = this.kills * rewards.perKillGold;
+      goldEarned = Math.round(rewards.baseGold * (won ? 1.15 : 0.45)) + killBonusGold;
+      stonesEarned = won ? Math.max(2, rewards.baseStone) : 1;
     } else if (this.mode === 'versus_2p') {
       goldEarned = Math.round(rewards.baseGold * 0.6);
       stonesEarned = Math.max(1, Math.floor(rewards.baseStone * 0.5));
@@ -1185,7 +1772,7 @@ export class GameEngine {
       this.computeLowAngleCamera(this.p1, this.cam1Pos, this.cam1Look);
       this.computeLowAngleCamera(this.p2, this.cam2Pos, this.cam2Look);
     } else {
-      const target = this.mode === 'campaign_p1' ? this.p1 : this.p2;
+      const target = this.getCameraTargetPlayer() ?? this.p2;
       this.computeLowAngleCamera(target, this.cam1Pos, this.cam1Look);
     }
     this.camPrimary.position.copy(this.cam1Pos);
@@ -1211,7 +1798,7 @@ export class GameEngine {
       this.cam2Look.lerp(desiredLook, smooth);
       this.applyShakeAndSet(this.camSecondary, this.cam2Pos, this.cam2Look, this.shake2);
     } else {
-      const target = this.mode === 'campaign_p1' ? this.p1 : this.p2;
+      const target = this.getCameraTargetPlayer() ?? this.p2;
       this.computeLowAngleCamera(target, desiredPos, desiredLook);
       this.cam1Pos.lerp(desiredPos, smooth);
       this.cam1Look.lerp(desiredLook, smooth);
@@ -1333,6 +1920,14 @@ export class GameEngine {
             charging: boss.chargeTelegraph > 0 || boss.chargeBurst > 0,
           }
         : null,
+      onlineInfo: this.onlineCtx
+        ? {
+            localRole: this.onlineCtx.localRole,
+            opponentName: this.onlineCtx.opponentName,
+            isHost: this.onlineCtx.isHost,
+            pingMs: this.onlinePingMs,
+          }
+        : null,
     };
 
     this.callbacks.onHudUpdate(snap);
@@ -1358,6 +1953,13 @@ export class GameEngine {
     this.boulders = [];
     this.traps = [];
     this.pickups = [];
+    this.guestChasers.clear();
+    this.guestDescenders.clear();
+    this.guestProjectiles.clear();
+    this.guestBoulders.clear();
+    this.guestTraps.clear();
+    this.guestPickups.clear();
+    this.lastGuestSnapshot = null;
     this.bannerText = null;
     this.bannerTimer = 0;
   }
