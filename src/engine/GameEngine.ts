@@ -1637,9 +1637,9 @@ export class GameEngine {
       }
     }
 
-    // 2. AI combat (if P2 is AI, shoots descenders; if P1 is AI, occasionally shoots high threats)
+    // 2. AI combat (only P2 leader AI intercepts top descenders; P1 chaser AI never shoots from behind P2!)
     ai.aiAttackCd -= dt;
-    if (ai.aiAttackCd <= 0 && this.descenders.length > 0) {
+    if (ai.role === 'p2' && !this.tutorial && ai.aiAttackCd <= 0 && this.descenders.length > 0) {
       const threat = this.descenders.find((d) => d.stepFloat > ai.step && d.stepFloat - ai.step < 14);
       if (threat) {
         ai.weapon = this.descenders.length >= 2 || threat.shield > 0 ? 'piercing' : 'sling';
@@ -1663,13 +1663,22 @@ export class GameEngine {
 
   private checkWinConditions(): void {
     if (!this.running || !this.stage || !this.p1 || !this.p2) return;
-    if (this.tutorial && this.tutorial.stepIndex < 4) return;
 
-    // 1. P2 reaches Summit -> P2 Wins!
+    // 1. P2 reaches Summit -> always allow clearing even if tutorial steps were skipped (never get stuck!)
     if (this.p2.step >= this.stage.targetSteps) {
+      if (this.tutorial && this.tutorial.role === 'p1') {
+        // In P1 Chaser tutorial, only trigger P2 win during final sprint Step 4
+        if (this.tutorial.stepIndex >= 4) {
+          this.finishMatch('p2', '선두(P2)가 먼저 정상에 도달했습니다! 다시 도전해 따라잡아 보세요.');
+        }
+        return;
+      }
       this.finishMatch('p2', '선두(P2)가 천공 계단 정상에 먼저 도달했습니다!');
       return;
     }
+
+    // During tutorial Steps 0..3, protect player from accidental defeat/early catch
+    if (this.tutorial && this.tutorial.stepIndex < 4) return;
 
     // 2. P1 catches up to P2 -> P1 Wins!
     if (this.p1.alive && this.p1.step >= this.p2.step) {
@@ -2073,7 +2082,7 @@ export class GameEngine {
         pl.items[0] = 'ice_trap';
         if (pl.items.length > 1) pl.items[1] = 'smoke_bomb';
         this.spawnTrainingDescender(11, 0.85);
-        this.showBanner('🏁 마지막 미션! 천공 신전 정상(42계단)에 먼저 도달하세요!', 'success', 2.8);
+        this.showBanner(`🏁 마지막 미션! 천공 신전 정상(${this.stage?.targetSteps ?? 72}계단)에 먼저 도달하세요!`, 'success', 2.8);
       }
     } else {
       // Chaser (P1) tutorial step setups
@@ -2182,16 +2191,10 @@ export class GameEngine {
         }
       }
 
-      // Keep AI opponent from ending the tutorial prematurely
+      // Keep AI opponent from ending the tutorial prematurely (never freeze player movement!)
       if (t.role === 'p2') {
         if (this.p1.step > this.p2.step - 5) {
           this.p1.step = Math.max(0, this.p2.step - 5);
-        }
-        // Prevent P2 from accidentally crossing summit before Step 4
-        if (this.p2.step >= this.stage.targetSteps - 5) {
-          this.p2.step = this.stage.targetSteps - 6;
-          const hold = this.stairs.getNode(this.p2.step);
-          if (hold) this.p2.character.placeImmediately(new THREE.Vector3(hold.x, hold.y, hold.z), hold.yaw);
         }
       } else {
         // Keep P2 AI ahead of P1 during training Steps 0..3
@@ -2268,7 +2271,7 @@ export class GameEngine {
           highlight: 'item',
         },
         {
-          title: '실전 완주 — 정상(42계단) 도달!',
+          title: `실전 완주 — 정상(${this.stage.targetSteps}계단) 도달!`,
           instruction: '모든 기술을 익혔습니다! 추격자와 상단 몹을 뚫고 천공 신전 정상에 도달하세요.',
           keyHint: `현재 고도 ${this.p2.step} / ${this.stage.targetSteps} 계단`,
           progressText: `${Math.min(100, Math.round((this.p2.step / this.stage.targetSteps) * 100))}%`,

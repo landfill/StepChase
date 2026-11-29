@@ -28,7 +28,7 @@ export class StairBuilder {
 
   private generateNodes(): void {
     const { terrain, targetSteps } = this.stage;
-    const maxIndex = targetSteps + 12;
+    const maxIndex = targetSteps;
 
     let x = 0;
     let y = 0;
@@ -390,10 +390,10 @@ export class StairBuilder {
   samplePath(fractionalStep: number, outPos: THREE.Vector3): { yaw: number; nodeA: StairNode } {
     const clamped = Math.max(
       MIN_STAIR_INDEX,
-      Math.min(this.stage.targetSteps + 10, fractionalStep)
+      Math.min(this.stage.targetSteps, fractionalStep)
     );
     const i0 = Math.floor(clamped);
-    const i1 = Math.min(this.stage.targetSteps + 10, i0 + 1);
+    const i1 = Math.min(this.stage.targetSteps, i0 + 1);
     const t = clamped - i0;
     const n0 = this.nodeMap.get(i0) ?? this.nodes[0];
     const n1 = this.nodeMap.get(i1) ?? n0;

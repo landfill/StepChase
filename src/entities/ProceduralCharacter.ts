@@ -264,17 +264,17 @@ export class ProceduralCharacter {
     this.frostRing.visible = false;
     this.root.add(this.frostRing);
 
-    // Protective aura for P2 shield charges
+    // Subtle ground-level protective rune ring for P2 shield charges (keeps character silhouette crisp!)
     this.shieldAura = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(1.02, 1),
+      new THREE.TorusGeometry(0.56, 0.032, 8, 28),
       new THREE.MeshBasicMaterial({
         color: '#38bdf8',
         transparent: true,
-        opacity: 0.14,
-        wireframe: true,
+        opacity: 0.55,
       })
     );
-    this.shieldAura.position.y = 1.05;
+    this.shieldAura.rotation.x = Math.PI / 2;
+    this.shieldAura.position.y = 0.08;
     this.shieldAura.visible = false;
     this.root.add(this.shieldAura);
   }
@@ -1045,7 +1045,7 @@ export class ProceduralCharacter {
       this.frostRing.rotation.z += dt * 2.5;
     }
     if (this.shieldVisible) {
-      this.shieldAura.rotation.y += dt * 1.3;
+      this.shieldAura.rotation.z += dt * 1.4;
     }
   }
 }
