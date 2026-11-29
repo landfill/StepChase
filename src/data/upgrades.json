@@ -1,0 +1,80 @@
+[
+  {
+    "id": "weaponDamage",
+    "category": "weapon",
+    "name": "원거리 무기 공격력",
+    "description": "돌팔매와 관통 화살의 위력을 높여 고체력 상단 몹과 보스 방어막을 빠르게 격파합니다.",
+    "maxLevel": 5,
+    "baseGoldCost": 120,
+    "goldCostStep": 140,
+    "baseStoneCost": 2,
+    "stoneCostStep": 2,
+    "effectLabels": ["공격력 1 (관통 2)", "공격력 2 (관통 3)", "공격력 3 (관통 4)", "공격력 4 (관통 6)", "공격력 5 (관통 8)"],
+    "values": [1, 2, 3, 4, 5]
+  },
+  {
+    "id": "weaponFireRate",
+    "category": "weapon",
+    "name": "탄속 및 연사력",
+    "description": "투사체 속도·판정 크기를 확대하고 원거리 무기 재장전 시간을 단축합니다.",
+    "maxLevel": 5,
+    "baseGoldCost": 110,
+    "goldCostStep": 130,
+    "baseStoneCost": 2,
+    "stoneCostStep": 2,
+    "effectLabels": ["연사 1.0x / 크기 1.0x", "연사 1.18x / 크기 1.12x", "연사 1.38x / 크기 1.25x", "연사 1.60x / 크기 1.38x", "연사 1.85x / 크기 1.52x"],
+    "values": [1.0, 1.18, 1.38, 1.6, 1.85]
+  },
+  {
+    "id": "sabotagePower",
+    "category": "sabotage",
+    "name": "방해 아이템 위력·지속",
+    "description": "굴러가는 바위 넉백 거리, 빙판 함정 둔화율·지속시간, 연막탄 시야 차단 시간을 강화합니다.",
+    "maxLevel": 5,
+    "baseGoldCost": 130,
+    "goldCostStep": 145,
+    "baseStoneCost": 2,
+    "stoneCostStep": 3,
+    "effectLabels": ["넉백 4칸 / 둔화 45%", "넉백 5칸 / 둔화 52%", "넉백 7칸 / 둔화 60%", "넉백 9칸 / 둔화 68%", "넉백 11칸 / 둔화 75%"],
+    "values": [1.0, 1.25, 1.55, 1.85, 2.2]
+  },
+  {
+    "id": "sabotageCooldown",
+    "category": "sabotage",
+    "name": "방해 아이템 쿨타임·설치",
+    "description": "방해 아이템 쿨타임을 줄이고 계단에 동시에 설치 가능한 함정 개수를 늘립니다.",
+    "maxLevel": 5,
+    "baseGoldCost": 120,
+    "goldCostStep": 135,
+    "baseStoneCost": 2,
+    "stoneCostStep": 2,
+    "effectLabels": ["쿨타임 100% / 함정 2개", "쿨타임 86% / 함정 3개", "쿨타임 74% / 함정 4개", "쿨타임 62% / 함정 5개", "쿨타임 50% / 함정 6개"],
+    "values": [1.0, 0.86, 0.74, 0.62, 0.5]
+  },
+  {
+    "id": "stumbleRecovery",
+    "category": "character",
+    "name": "헛디딤 균형 복구",
+    "description": "계단 방향 입력 실수 시 발생하는 경직 시간을 대폭 단축합니다.",
+    "maxLevel": 5,
+    "baseGoldCost": 100,
+    "goldCostStep": 120,
+    "baseStoneCost": 1,
+    "stoneCostStep": 2,
+    "effectLabels": ["경직 100%", "경직 82%", "경직 66%", "경직 50%", "경직 35%"],
+    "values": [1.0, 0.82, 0.66, 0.5, 0.35]
+  },
+  {
+    "id": "itemSlots",
+    "category": "character",
+    "name": "아이템 슬롯 확장",
+    "description": "스테이지 내에서 동시에 휴대할 수 있는 방해 아이템 슬롯 수를 확장합니다.",
+    "maxLevel": 3,
+    "baseGoldCost": 180,
+    "goldCostStep": 260,
+    "baseStoneCost": 3,
+    "stoneCostStep": 5,
+    "effectLabels": ["슬롯 1칸", "슬롯 2칸", "슬롯 3칸"],
+    "values": [1, 2, 3]
+  }
+]

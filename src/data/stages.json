@@ -1,0 +1,432 @@
+[
+  {
+    "id": 1,
+    "name": "운해의 첫걸음",
+    "subtitle": "기본 학습 — 오르기·방향 전환과 하단 추격자 거리감 익히기",
+    "phaseTag": "STAGE 1 · TUTORIAL",
+    "tutorialHint": "계단이 같은 방향이면 [오르기(D/→/Space)], 꺾이면 [방향 전환(A/←)]! 아래 추격 몹과 후발 주자를 따돌리고 정상에 도달하세요.",
+    "recommendedRole": "p2",
+    "targetSteps": 70,
+    "p1StartStep": 2,
+    "p2StartStep": 14,
+    "chaserStartStep": -8,
+    "stumblePenalty": 0.38,
+    "aiBaseSpeed": 2.35,
+    "aiMistakeChance": 0.05,
+    "itemsEnabled": false,
+    "itemSpawnIntervalSteps": 999,
+    "availableItems": [],
+    "chaser": {
+      "count": 1,
+      "baseSpeed": 1.85,
+      "enrageTriggerProgress": null,
+      "enrageDuration": 0,
+      "enrageSpeedMultiplier": 1
+    },
+    "descender": {
+      "enabled": false,
+      "spawnInterval": 10,
+      "waveSize": 0,
+      "maxActive": 0,
+      "baseHp": 1,
+      "baseSpeed": 1.0,
+      "hasBoss": false
+    },
+    "terrain": {
+      "curveStrength": 0.025,
+      "turnChance": 0.34,
+      "maxStraightRun": 5,
+      "narrowChance": 0,
+      "wobbleChance": 0,
+      "pillarInterval": 7,
+      "archInterval": 18
+    },
+    "theme": {
+      "skyTop": "#1b5ea8",
+      "skyMid": "#5ca6e6",
+      "skyHorizon": "#f4d7b5",
+      "fogColor": "#d9e8f7",
+      "fogDensity": 0.0085,
+      "sunColor": "#fff2cc",
+      "ambientColor": "#9cc8f5",
+      "cloudTint": "#ffffff",
+      "stoneTint": "#c8c2b4",
+      "accentColor": "#38bdf8"
+    },
+    "rewards": {
+      "baseGold": 120,
+      "baseStone": 2,
+      "perKillGold": 20,
+      "parTimeSec": 36
+    }
+  },
+  {
+    "id": 2,
+    "name": "하늘 파수꾼의 회랑",
+    "subtitle": "공방 학습 — 상단 하강 몹 등장 & 원거리 공격 요격",
+    "phaseTag": "STAGE 2 · COMBAT",
+    "tutorialHint": "위에서 몹이 계단을 타고 내려옵니다! [F / E / 좌클릭]으로 돌팔매·관통 화살(Q 전환)을 발사해 전방 경로를 확보하세요.",
+    "recommendedRole": "p2",
+    "targetSteps": 90,
+    "p1StartStep": 2,
+    "p2StartStep": 15,
+    "chaserStartStep": -8,
+    "stumblePenalty": 0.48,
+    "aiBaseSpeed": 2.65,
+    "aiMistakeChance": 0.04,
+    "itemsEnabled": false,
+    "itemSpawnIntervalSteps": 999,
+    "availableItems": [],
+    "chaser": {
+      "count": 1,
+      "baseSpeed": 2.15,
+      "enrageTriggerProgress": null,
+      "enrageDuration": 0,
+      "enrageSpeedMultiplier": 1
+    },
+    "descender": {
+      "enabled": true,
+      "spawnInterval": 5.2,
+      "waveSize": 1,
+      "maxActive": 2,
+      "baseHp": 1,
+      "baseSpeed": 1.35,
+      "hasBoss": false
+    },
+    "terrain": {
+      "curveStrength": 0.035,
+      "turnChance": 0.4,
+      "maxStraightRun": 5,
+      "narrowChance": 0,
+      "wobbleChance": 0,
+      "pillarInterval": 6,
+      "archInterval": 16
+    },
+    "theme": {
+      "skyTop": "#164e94",
+      "skyMid": "#4c96d7",
+      "skyHorizon": "#fde2b8",
+      "fogColor": "#dce7f4",
+      "fogDensity": 0.0085,
+      "sunColor": "#ffe9b3",
+      "ambientColor": "#98c2eb",
+      "cloudTint": "#fffbf2",
+      "stoneTint": "#c4beb0",
+      "accentColor": "#22d3ee"
+    },
+    "rewards": {
+      "baseGold": 180,
+      "baseStone": 3,
+      "perKillGold": 25,
+      "parTimeSec": 45
+    }
+  },
+  {
+    "id": 3,
+    "name": "황혼의 견제전",
+    "subtitle": "아이템 실전 — 굴러가는 바위·빙판 함정·연막탄 활용",
+    "phaseTag": "STAGE 3 · TACTICS",
+    "tutorialHint": "계단 위의 빛나는 아이템을 획득하고 [1/2/3 또는 R/우클릭]으로 사용해 아래 추격자와 하단 몹을 저지하세요!",
+    "recommendedRole": "p2",
+    "targetSteps": 110,
+    "p1StartStep": 2,
+    "p2StartStep": 15,
+    "chaserStartStep": -7,
+    "stumblePenalty": 0.52,
+    "aiBaseSpeed": 2.95,
+    "aiMistakeChance": 0.035,
+    "itemsEnabled": true,
+    "itemSpawnIntervalSteps": 11,
+    "availableItems": ["boulder", "ice_trap", "smoke_bomb"],
+    "chaser": {
+      "count": 1,
+      "baseSpeed": 2.55,
+      "enrageTriggerProgress": null,
+      "enrageDuration": 0,
+      "enrageSpeedMultiplier": 1
+    },
+    "descender": {
+      "enabled": true,
+      "spawnInterval": 4.8,
+      "waveSize": 1,
+      "maxActive": 3,
+      "baseHp": 1,
+      "baseSpeed": 1.5,
+      "hasBoss": false
+    },
+    "terrain": {
+      "curveStrength": 0.045,
+      "turnChance": 0.44,
+      "maxStraightRun": 4,
+      "narrowChance": 0.05,
+      "wobbleChance": 0,
+      "pillarInterval": 6,
+      "archInterval": 15
+    },
+    "theme": {
+      "skyTop": "#242b6b",
+      "skyMid": "#8f5179",
+      "skyHorizon": "#f9a56e",
+      "fogColor": "#e7b9a4",
+      "fogDensity": 0.009,
+      "sunColor": "#ffb870",
+      "ambientColor": "#b88ca8",
+      "cloudTint": "#ffd8be",
+      "stoneTint": "#b8a99e",
+      "accentColor": "#fb923c"
+    },
+    "rewards": {
+      "baseGold": 250,
+      "baseStone": 5,
+      "perKillGold": 30,
+      "parTimeSec": 52
+    }
+  },
+  {
+    "id": 4,
+    "name": "쌍둥이 파수탑",
+    "subtitle": "웨이브 확장 — 다중 상단 몹 연속 하강 & 체력 상승",
+    "phaseTag": "STAGE 4 · ESCALATION",
+    "tutorialHint": "상단 몹이 2체씩 연속 하강하고 체력이 증가했습니다. 관통 화살(Q)로 일렬 몹을 한 번에 정리하세요!",
+    "recommendedRole": "p2",
+    "targetSteps": 125,
+    "p1StartStep": 2,
+    "p2StartStep": 16,
+    "chaserStartStep": -7,
+    "stumblePenalty": 0.55,
+    "aiBaseSpeed": 3.2,
+    "aiMistakeChance": 0.03,
+    "itemsEnabled": true,
+    "itemSpawnIntervalSteps": 10,
+    "availableItems": ["boulder", "ice_trap", "smoke_bomb"],
+    "chaser": {
+      "count": 1,
+      "baseSpeed": 2.8,
+      "enrageTriggerProgress": 0.6,
+      "enrageDuration": 6.5,
+      "enrageSpeedMultiplier": 1.32
+    },
+    "descender": {
+      "enabled": true,
+      "spawnInterval": 4.4,
+      "waveSize": 2,
+      "maxActive": 4,
+      "baseHp": 2,
+      "baseSpeed": 1.65,
+      "hasBoss": false
+    },
+    "terrain": {
+      "curveStrength": 0.052,
+      "turnChance": 0.47,
+      "maxStraightRun": 4,
+      "narrowChance": 0.1,
+      "wobbleChance": 0.05,
+      "pillarInterval": 5,
+      "archInterval": 14
+    },
+    "theme": {
+      "skyTop": "#1b2852",
+      "skyMid": "#445f9c",
+      "skyHorizon": "#e29b82",
+      "fogColor": "#b8b4cc",
+      "fogDensity": 0.0092,
+      "sunColor": "#ffd199",
+      "ambientColor": "#8c9ec9",
+      "cloudTint": "#e9dce6",
+      "stoneTint": "#a8abb8",
+      "accentColor": "#a78bfa"
+    },
+    "rewards": {
+      "baseGold": 340,
+      "baseStone": 7,
+      "perKillGold": 35,
+      "parTimeSec": 58
+    }
+  },
+  {
+    "id": 5,
+    "name": "광폭의 구름 협곡",
+    "subtitle": "웨이브 확장 — 하단 추격 몹 광폭화 가속 구간 돌파",
+    "phaseTag": "STAGE 5 · ESCALATION",
+    "tutorialHint": "중반 이후 하단 몹이 광폭화하여 급가속합니다! 바위와 빙판 함정을 아껴 두었다가 광폭화 타이밍에 투척하세요.",
+    "recommendedRole": "p2",
+    "targetSteps": 145,
+    "p1StartStep": 2,
+    "p2StartStep": 16,
+    "chaserStartStep": -6,
+    "stumblePenalty": 0.58,
+    "aiBaseSpeed": 3.45,
+    "aiMistakeChance": 0.025,
+    "itemsEnabled": true,
+    "itemSpawnIntervalSteps": 9,
+    "availableItems": ["boulder", "ice_trap", "smoke_bomb"],
+    "chaser": {
+      "count": 1,
+      "baseSpeed": 3.05,
+      "enrageTriggerProgress": 0.45,
+      "enrageDuration": 9.0,
+      "enrageSpeedMultiplier": 1.4
+    },
+    "descender": {
+      "enabled": true,
+      "spawnInterval": 4.0,
+      "waveSize": 2,
+      "maxActive": 5,
+      "baseHp": 2,
+      "baseSpeed": 1.8,
+      "hasBoss": false
+    },
+    "terrain": {
+      "curveStrength": 0.06,
+      "turnChance": 0.5,
+      "maxStraightRun": 4,
+      "narrowChance": 0.14,
+      "wobbleChance": 0.1,
+      "pillarInterval": 5,
+      "archInterval": 14
+    },
+    "theme": {
+      "skyTop": "#3b1734",
+      "skyMid": "#8f3246",
+      "skyHorizon": "#f59d62",
+      "fogColor": "#c9857d",
+      "fogDensity": 0.0098,
+      "sunColor": "#ff9e5e",
+      "ambientColor": "#b87373",
+      "cloudTint": "#f5bea8",
+      "stoneTint": "#a3908b",
+      "accentColor": "#f43f5e"
+    },
+    "rewards": {
+      "baseGold": 440,
+      "baseStone": 9,
+      "perKillGold": 40,
+      "parTimeSec": 64
+    }
+  },
+  {
+    "id": 6,
+    "name": "성층권 철벽 계단",
+    "subtitle": "웨이브 확장 — 고체력 3연속 하강 웨이브 & 급커브",
+    "phaseTag": "STAGE 6 · ESCALATION",
+    "tutorialHint": "상단 몹 체력이 3으로 상승하고 3체씩 연속 하강합니다. 상점에서 무기 공격력을 강화해 원샷 요격을 노려보세요.",
+    "recommendedRole": "p2",
+    "targetSteps": 165,
+    "p1StartStep": 2,
+    "p2StartStep": 16,
+    "chaserStartStep": -6,
+    "stumblePenalty": 0.6,
+    "aiBaseSpeed": 3.7,
+    "aiMistakeChance": 0.02,
+    "itemsEnabled": true,
+    "itemSpawnIntervalSteps": 9,
+    "availableItems": ["boulder", "ice_trap", "smoke_bomb"],
+    "chaser": {
+      "count": 2,
+      "baseSpeed": 3.25,
+      "enrageTriggerProgress": 0.5,
+      "enrageDuration": 10.0,
+      "enrageSpeedMultiplier": 1.38
+    },
+    "descender": {
+      "enabled": true,
+      "spawnInterval": 3.8,
+      "waveSize": 3,
+      "maxActive": 6,
+      "baseHp": 3,
+      "baseSpeed": 1.95,
+      "hasBoss": false
+    },
+    "terrain": {
+      "curveStrength": 0.068,
+      "turnChance": 0.52,
+      "maxStraightRun": 3,
+      "narrowChance": 0.18,
+      "wobbleChance": 0.14,
+      "pillarInterval": 5,
+      "archInterval": 13
+    },
+    "theme": {
+      "skyTop": "#0d1b3e",
+      "skyMid": "#224d82",
+      "skyHorizon": "#84c7e0",
+      "fogColor": "#87b5d1",
+      "fogDensity": 0.0095,
+      "sunColor": "#d9f3ff",
+      "ambientColor": "#76a6cf",
+      "cloudTint": "#d2ecfa",
+      "stoneTint": "#94a6b8",
+      "accentColor": "#38bdf8"
+    },
+    "rewards": {
+      "baseGold": 560,
+      "baseStone": 12,
+      "perKillGold": 50,
+      "parTimeSec": 72
+    }
+  },
+  {
+    "id": 7,
+    "name": "천공 수호자의 왕좌",
+    "subtitle": "고난도 보스전 — 방어막·돌진 보스 & 좁고 흔들리는 돌계단",
+    "phaseTag": "STAGE 7 · BOSS CHALLENGE",
+    "tutorialHint": "거대 보스가 방어막을 두르고 돌진합니다! 관통 화살로 방어막을 부수고, 좁고 흔들리는 계단과 2체의 하단 몹을 모두 돌파하세요!",
+    "recommendedRole": "p2",
+    "targetSteps": 190,
+    "p1StartStep": 2,
+    "p2StartStep": 17,
+    "chaserStartStep": -6,
+    "stumblePenalty": 0.65,
+    "aiBaseSpeed": 3.95,
+    "aiMistakeChance": 0.015,
+    "itemsEnabled": true,
+    "itemSpawnIntervalSteps": 8,
+    "availableItems": ["boulder", "ice_trap", "smoke_bomb"],
+    "chaser": {
+      "count": 2,
+      "baseSpeed": 3.45,
+      "enrageTriggerProgress": 0.42,
+      "enrageDuration": 12.0,
+      "enrageSpeedMultiplier": 1.42
+    },
+    "descender": {
+      "enabled": true,
+      "spawnInterval": 3.6,
+      "waveSize": 3,
+      "maxActive": 6,
+      "baseHp": 3,
+      "baseSpeed": 2.05,
+      "hasBoss": true,
+      "bossSpawnProgress": 0.52,
+      "bossHp": 10,
+      "bossShield": 4
+    },
+    "terrain": {
+      "curveStrength": 0.075,
+      "turnChance": 0.55,
+      "maxStraightRun": 3,
+      "narrowChance": 0.24,
+      "wobbleChance": 0.22,
+      "pillarInterval": 5,
+      "archInterval": 12
+    },
+    "theme": {
+      "skyTop": "#0b0824",
+      "skyMid": "#2e1a5e",
+      "skyHorizon": "#d96b96",
+      "fogColor": "#7c5894",
+      "fogDensity": 0.0102,
+      "sunColor": "#ffd98a",
+      "ambientColor": "#9d7ec4",
+      "cloudTint": "#d9b4e3",
+      "stoneTint": "#9188a3",
+      "accentColor": "#facc15"
+    },
+    "rewards": {
+      "baseGold": 850,
+      "baseStone": 20,
+      "perKillGold": 65,
+      "parTimeSec": 85
+    }
+  }
+]

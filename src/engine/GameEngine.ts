@@ -1,0 +1,1371 @@
+import * as THREE from 'three';
+import {
+  ComputedStats,
+  GameMode,
+  HudSnapshot,
+  ItemType,
+  MatchSummary,
+  PlayerRole,
+  StageConfig,
+  WeaponType,
+} from '../types/game';
+import { StairBuilder, MIN_STAIR_INDEX } from '../world/StairBuilder';
+import { SkyAndClouds } from '../world/SkyAndClouds';
+import { ProceduralCharacter, P1_PALETTE, P2_PALETTE } from '../entities/ProceduralCharacter';
+import { ChaserMob, DescenderMob } from '../entities/MobEntities';
+import {
+  IceTrapEntity,
+  ItemPickupEntity,
+  ProjectileEntity,
+  RollingBoulderEntity,
+} from '../entities/CombatObjects';
+import { ParticleSystem } from '../systems/ParticleSystem';
+import { SoundManager } from '../systems/SoundManager';
+
+interface PlayerRuntime {
+  role: PlayerRole;
+  character: ProceduralCharacter;
+  step: number;
+  alive: boolean;
+  combo: number;
+  maxCombo: number;
+  stunTimer: number;
+  slowTimer: number;
+  slowFactor: number;
+  smokeTimer: number;
+  stepCooldown: number;
+  weapon: WeaponType;
+  slingCd: number;
+  piercingCd: number;
+  items: (ItemType | null)[];
+  itemUseCd: number;
+  itemAutoChargeTimer: number;
+  shieldHp: number;
+  maxShieldHp: number;
+  // AI fields
+  isAI: boolean;
+  aiMoveAccum: number;
+  aiAttackCd: number;
+  aiItemCd: number;
+}
+
+export interface EngineCallbacks {
+  onHudUpdate: (snapshot: HudSnapshot) => void;
+  onMatchEnd: (summary: MatchSummary) => void;
+}
+
+export class GameEngine {
+  private canvas: HTMLCanvasElement;
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camPrimary: THREE.PerspectiveCamera;
+  private camSecondary: THREE.PerspectiveCamera;
+
+  private sound: SoundManager;
+  private callbacks: EngineCallbacks;
+
+  private stage: StageConfig | null = null;
+  private stats: ComputedStats | null = null;
+  private mode: GameMode = 'campaign_p2';
+
+  private stairs: StairBuilder | null = null;
+  private sky: SkyAndClouds | null = null;
+  private particles: ParticleSystem | null = null;
+
+  private p1: PlayerRuntime | null = null;
+  private p2: PlayerRuntime | null = null;
+  private chasers: ChaserMob[] = [];
+  private descenders: DescenderMob[] = [];
+  private projectiles: ProjectileEntity[] = [];
+  private boulders: RollingBoulderEntity[] = [];
+  private traps: IceTrapEntity[] = [];
+  private pickups: ItemPickupEntity[] = [];
+
+  // Match loop timers
+  private rafId = 0;
+  private lastTime = 0;
+  private running = false;
+  private paused = false;
+  private showcaseMode = true;
+  private showcaseTime = 0;
+  private elapsedSec = 0;
+  private kills = 0;
+  private descenderSpawnTimer = 0;
+  private bossSpawned = false;
+  private enrageTriggered = false;
+  private enrageTimer = 0;
+  private hudEmitAccum = 0;
+
+  // Banner notifications
+  private bannerText: string | null = null;
+  private bannerTone: 'info' | 'warn' | 'danger' | 'success' = 'info';
+  private bannerTimer = 0;
+
+  // Camera tracking & shake
+  private cam1Pos = new THREE.Vector3(0, 2, 7);
+  private cam1Look = new THREE.Vector3(0, 4, -5);
+  private cam2Pos = new THREE.Vector3(0, 2, 7);
+  private cam2Look = new THREE.Vector3(0, 4, -5);
+  private shake1 = 0;
+  private shake2 = 0;
+
+  // Reusable vectors
+  private tmpPos = new THREE.Vector3();
+  private tmpPos2 = new THREE.Vector3();
+
+  constructor(canvas: HTMLCanvasElement, sound: SoundManager, callbacks: EngineCallbacks) {
+    this.canvas = canvas;
+    this.sound = sound;
+    this.callbacks = callbacks;
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+
+    this.camPrimary = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.2, 420);
+    this.camSecondary = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.2, 420);
+
+    window.addEventListener('resize', this.handleResize);
+    this.lastTime = performance.now();
+    this.loop(this.lastTime);
+  }
+
+  private handleResize = (): void => {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.renderer.setSize(w, h);
+    this.camPrimary.aspect = w / h;
+    this.camPrimary.updateProjectionMatrix();
+    this.camSecondary.aspect = w / h;
+    this.camSecondary.updateProjectionMatrix();
+  };
+
+  /**
+   * Builds a live 3D scenic staircase background for the title screen.
+   */
+  startShowcase(stage: StageConfig): void {
+    this.clearScene();
+    this.showcaseMode = true;
+    this.running = false;
+    this.paused = false;
+    this.stage = stage;
+
+    this.sky = new SkyAndClouds(this.scene, stage.theme);
+    this.stairs = new StairBuilder(stage);
+    this.scene.add(this.stairs.group);
+    this.particles = new ParticleSystem(this.scene);
+
+    // Place scenic climbing characters
+    const p2Char = new ProceduralCharacter(P2_PALETTE, '#38bdf8');
+    const p1Char = new ProceduralCharacter(P1_PALETTE, '#f97316');
+    this.scene.add(p2Char.root);
+    this.scene.add(p1Char.root);
+
+    const n2 = this.stairs.getNode(14)!;
+    const n1 = this.stairs.getNode(7)!;
+    p2Char.placeImmediately(new THREE.Vector3(n2.x, n2.y, n2.z), n2.yaw);
+    p1Char.placeImmediately(new THREE.Vector3(n1.x, n1.y, n1.z), n1.yaw);
+
+    this.p1 = this.createPlayerRuntime('p1', p1Char, 7, true, 1);
+    this.p2 = this.createPlayerRuntime('p2', p2Char, 14, true, 1);
+    this.showcaseTime = 0;
+  }
+
+  startMatch(stage: StageConfig, mode: GameMode, stats: ComputedStats): void {
+    this.clearScene();
+    this.showcaseMode = false;
+    this.stage = stage;
+    this.mode = mode;
+    this.stats = stats;
+    this.running = true;
+    this.paused = false;
+    this.elapsedSec = 0;
+    this.kills = 0;
+    this.descenderSpawnTimer = 2.6;
+    this.bossSpawned = false;
+    this.enrageTriggered = false;
+    this.enrageTimer = 0;
+
+    this.sky = new SkyAndClouds(this.scene, stage.theme);
+    this.stairs = new StairBuilder(stage);
+    this.scene.add(this.stairs.group);
+    this.particles = new ParticleSystem(this.scene);
+
+    // Spawn P1 (Chaser) and P2 (Leader)
+    const p1Char = new ProceduralCharacter(P1_PALETTE, '#fb923c');
+    const p2Char = new ProceduralCharacter(P2_PALETTE, '#38bdf8');
+    this.scene.add(p1Char.root);
+    this.scene.add(p2Char.root);
+
+    const n1 = this.stairs.getNode(stage.p1StartStep)!;
+    const n2 = this.stairs.getNode(stage.p2StartStep)!;
+    p1Char.placeImmediately(new THREE.Vector3(n1.x, n1.y, n1.z), n1.yaw);
+    p2Char.placeImmediately(new THREE.Vector3(n2.x, n2.y, n2.z), n2.yaw);
+
+    const p1IsAI = mode === 'campaign_p2';
+    const p2IsAI = mode === 'campaign_p1';
+
+    this.p1 = this.createPlayerRuntime('p1', p1Char, stage.p1StartStep, p1IsAI, stats.itemSlots);
+    this.p2 = this.createPlayerRuntime('p2', p2Char, stage.p2StartStep, p2IsAI, stats.itemSlots);
+
+    // Give starter sabotage item on Stage 3+ so tactical play starts immediately
+    if (stage.itemsEnabled && stage.availableItems.length > 0) {
+      this.p2.items[0] = stage.availableItems[0];
+      if (mode === 'versus_2p' || mode === 'campaign_p1') {
+        this.p1.items[0] = stage.availableItems[0];
+      }
+      this.spawnStageItemPickups(stage);
+    }
+
+    // Spawn bottom chaser mob(s)
+    for (let i = 0; i < stage.chaser.count; i++) {
+      const startIdx = stage.chaserStartStep - i * 5;
+      const mob = new ChaserMob(startIdx, stage.chaser.baseSpeed, i);
+      this.scene.add(mob.root);
+      this.chasers.push(mob);
+    }
+
+    // Initialize low-angle cameras behind characters
+    this.snapCameras();
+    this.showBanner(`${stage.phaseTag} — ${stage.name}`, 'info', 3.0);
+    this.emitHud();
+  }
+
+  private createPlayerRuntime(
+    role: PlayerRole,
+    character: ProceduralCharacter,
+    startStep: number,
+    isAI: boolean,
+    slotCount: number
+  ): PlayerRuntime {
+    const items: (ItemType | null)[] = Array.from({ length: slotCount }, () => null);
+    return {
+      role,
+      character,
+      step: startStep,
+      alive: true,
+      combo: 0,
+      maxCombo: 0,
+      stunTimer: 0,
+      slowTimer: 0,
+      slowFactor: 1,
+      smokeTimer: 0,
+      stepCooldown: 0,
+      weapon: 'sling',
+      slingCd: 0,
+      piercingCd: 0,
+      items,
+      itemUseCd: 0,
+      itemAutoChargeTimer: 7.5,
+      shieldHp: 3,
+      maxShieldHp: 3,
+      isAI,
+      aiMoveAccum: 0,
+      aiAttackCd: 0.8,
+      aiItemCd: 4.0,
+    };
+  }
+
+  private spawnStageItemPickups(stage: StageConfig): void {
+    if (!this.stairs) return;
+    const pool = stage.availableItems;
+    if (pool.length === 0) return;
+
+    let step = stage.p2StartStep + 8;
+    let idx = 0;
+    while (step < stage.targetSteps - 6) {
+      const node = this.stairs.getNode(step);
+      if (node) {
+        const type = pool[idx % pool.length];
+        const pickup = new ItemPickupEntity(step, type, new THREE.Vector3(node.x, node.y, node.z));
+        this.scene.add(pickup.mesh);
+        this.pickups.push(pickup);
+      }
+      step += stage.itemSpawnIntervalSteps;
+      idx++;
+    }
+  }
+
+  setPaused(paused: boolean): void {
+    if (!this.running) return;
+    this.paused = paused;
+    this.emitHud();
+  }
+
+  isPaused(): boolean {
+    return this.paused;
+  }
+
+  isRunning(): boolean {
+    return this.running;
+  }
+
+  getMode(): GameMode {
+    return this.mode;
+  }
+
+  // ==================== Player Actions ====================
+
+  handleStepInput(role: PlayerRole, action: 'straight' | 'turn'): void {
+    if (!this.running || this.paused || !this.stairs || !this.stage || !this.stats) return;
+    const player = role === 'p1' ? this.p1 : this.p2;
+    if (!player || !player.alive || player.isAI) return;
+    this.executeStep(player, action);
+  }
+
+  handleAttackInput(role: PlayerRole): void {
+    if (!this.running || this.paused || !this.stage || !this.stats) return;
+    const player = role === 'p1' ? this.p1 : this.p2;
+    if (!player || !player.alive || player.isAI) return;
+    this.fireWeapon(player);
+  }
+
+  handleSwitchWeapon(role: PlayerRole): void {
+    if (!this.running || this.paused) return;
+    const player = role === 'p1' ? this.p1 : this.p2;
+    if (!player || !player.alive || player.isAI) return;
+    player.weapon = player.weapon === 'sling' ? 'piercing' : 'sling';
+    this.sound.playPickup();
+    this.emitHud();
+  }
+
+  handleUseItem(role: PlayerRole, slotIndex?: number): void {
+    if (!this.running || this.paused || !this.stage || !this.stats) return;
+    const player = role === 'p1' ? this.p1 : this.p2;
+    if (!player || !player.alive || player.isAI) return;
+    this.useSabotageItem(player, slotIndex);
+  }
+
+  private executeStep(player: PlayerRuntime, action: 'straight' | 'turn'): void {
+    if (!this.stairs || !this.stage || !this.stats) return;
+    if (player.stunTimer > 0 || player.stepCooldown > 0) return;
+
+    const nextNode = this.stairs.getNode(player.step + 1);
+    if (!nextNode) return;
+
+    const expected: 'straight' | 'turn' = nextNode.requiresTurn ? 'turn' : 'straight';
+    if (action !== expected) {
+      // Stumble penalty!
+      const penalty = this.stage.stumblePenalty * (player.isAI ? 0.9 : this.stats.stumbleMult);
+      player.stunTimer = penalty;
+      player.combo = 0;
+      player.character.triggerStumble(penalty);
+      if (!player.isAI) {
+        this.sound.playStumble();
+        this.addCameraShake(player.role, 0.35);
+      }
+      this.particles?.spawnBurst(
+        new THREE.Vector3(player.character.worldPos.x, player.character.worldPos.y + 0.5, player.character.worldPos.z),
+        '#f87171',
+        8,
+        3.2,
+        0.7
+      );
+      return;
+    }
+
+    // Valid climb!
+    player.step += 1;
+    player.combo += 1;
+    if (player.combo > player.maxCombo) player.maxCombo = player.combo;
+
+    // Ice slow imposes a brief movement cooldown between steps
+    if (player.slowTimer > 0) {
+      player.stepCooldown = 0.2 / Math.max(0.25, player.slowFactor);
+    } else {
+      player.stepCooldown = 0.055;
+    }
+
+    const animDur = player.slowTimer > 0 ? 0.24 : 0.135;
+    player.character.startStepTo(new THREE.Vector3(nextNode.x, nextNode.y, nextNode.z), nextNode.yaw, animDur);
+
+    if (!player.isAI) {
+      this.sound.playStep(player.combo);
+    }
+    this.particles?.spawnStepDust(
+      new THREE.Vector3(nextNode.x, nextNode.y, nextNode.z),
+      nextNode.special === 'narrow' ? '#bae6fd' : '#e6dcc8'
+    );
+
+    // Check item pickup on this step
+    for (const pickup of this.pickups) {
+      if (!pickup.collected && pickup.stepIndex === player.step) {
+        const emptyIdx = player.items.findIndex((it) => it === null);
+        if (emptyIdx !== -1) {
+          pickup.collected = true;
+          this.scene.remove(pickup.mesh);
+          player.items[emptyIdx] = pickup.type;
+          if (!player.isAI) {
+            this.sound.playPickup();
+            this.showBanner(`아이템 획득: ${this.getItemLabel(pickup.type)}`, 'success', 1.7);
+          }
+          this.particles?.spawnBurst(
+            new THREE.Vector3(nextNode.x, nextNode.y + 0.8, nextNode.z),
+            '#fde047',
+            12,
+            4.2,
+            0.8
+          );
+        }
+      }
+    }
+
+    // Check ice trap triggered by stepping on opponent's trap
+    for (let i = this.traps.length - 1; i >= 0; i--) {
+      const trap = this.traps[i];
+      if (trap.owner !== player.role && trap.stepIndex === player.step) {
+        player.slowTimer = Math.max(player.slowTimer, trap.slowDuration);
+        player.slowFactor = Math.min(player.slowFactor, trap.slowFactor);
+        this.sound.playIceTrap();
+        this.particles?.spawnBurst(
+          new THREE.Vector3(nextNode.x, nextNode.y + 0.4, nextNode.z),
+          '#7dd3fc',
+          14,
+          4.0,
+          0.9
+        );
+        if (!player.isAI) {
+          this.addCameraShake(player.role, 0.25);
+          this.showBanner('빙판 함정! 이동 속도 둔화!', 'warn', 1.8);
+        }
+        this.scene.remove(trap.mesh);
+        this.traps.splice(i, 1);
+      }
+    }
+
+    // Check victory conditions immediately
+    this.checkWinConditions();
+  }
+
+  private fireWeapon(player: PlayerRuntime): void {
+    if (!this.stats || !this.stairs) return;
+    const isPiercing = player.weapon === 'piercing';
+    if (isPiercing && player.piercingCd > 0) return;
+    if (!isPiercing && player.slingCd > 0) return;
+
+    const dmg = isPiercing ? this.stats.piercingDamage : this.stats.slingDamage;
+    const speed = isPiercing ? this.stats.projectileSpeed * 1.15 : this.stats.projectileSpeed;
+    const scale = this.stats.projectileScale;
+
+    if (isPiercing) {
+      player.piercingCd = this.stats.piercingCooldown;
+    } else {
+      player.slingCd = this.stats.slingCooldown;
+    }
+
+    const proj = new ProjectileEntity(player.role, player.weapon, player.step + 0.5, dmg, speed, scale);
+    this.scene.add(proj.mesh);
+    this.projectiles.push(proj);
+    player.character.triggerAttack();
+
+    if (!player.isAI) {
+      this.sound.playShoot(isPiercing);
+      this.addCameraShake(player.role, isPiercing ? 0.2 : 0.08);
+    }
+  }
+
+  private useSabotageItem(player: PlayerRuntime, preferredSlot?: number): void {
+    if (!this.stats || !this.stairs) return;
+    if (player.itemUseCd > 0) return;
+
+    let slot = -1;
+    if (preferredSlot !== undefined && player.items[preferredSlot]) {
+      slot = preferredSlot;
+    } else {
+      slot = player.items.findIndex((it) => it !== null);
+    }
+    if (slot === -1) return;
+
+    const type = player.items[slot]!;
+    player.items[slot] = null;
+    player.itemUseCd = 1.1 * this.stats.sabotageCooldownMult;
+    player.character.triggerAttack();
+
+    const node = this.stairs.getNode(player.step);
+    const pos = node ? new THREE.Vector3(node.x, node.y, node.z) : player.character.worldPos.clone();
+
+    if (type === 'boulder') {
+      const boulder = new RollingBoulderEntity(player.role, player.step - 0.6, this.stats.boulderKnockback);
+      this.scene.add(boulder.mesh);
+      this.boulders.push(boulder);
+      this.sound.playBoulder();
+      this.addCameraShake(player.role, 0.25);
+      if (!player.isAI) this.showBanner('굴러가는 바위 투척!', 'info', 1.4);
+    } else if (type === 'ice_trap') {
+      // Enforce max active traps for this owner
+      const ownTraps = this.traps.filter((t) => t.owner === player.role);
+      if (ownTraps.length >= this.stats.maxActiveTraps) {
+        const oldest = ownTraps[0];
+        this.scene.remove(oldest.mesh);
+        this.traps.splice(this.traps.indexOf(oldest), 1);
+      }
+      const trap = new IceTrapEntity(
+        player.role,
+        player.step,
+        pos,
+        node?.yaw ?? 0,
+        this.stats.iceSlowFactor,
+        this.stats.iceDuration
+      );
+      this.scene.add(trap.mesh);
+      this.traps.push(trap);
+      this.sound.playIceTrap();
+      this.particles?.spawnBurst(new THREE.Vector3(pos.x, pos.y + 0.3, pos.z), '#7dd3fc', 10, 3.0, 0.7);
+      if (!player.isAI) this.showBanner('빙판 함정 설치!', 'info', 1.4);
+    } else if (type === 'smoke_bomb') {
+      this.sound.playSmoke();
+      const dur = this.stats.smokeDuration;
+      // Apply smoke vision disruption to trailing player & chaser mobs below
+      const opponent = player.role === 'p2' ? this.p1 : this.p2;
+      if (opponent && opponent.alive && opponent.step < player.step) {
+        opponent.smokeTimer = Math.max(opponent.smokeTimer, dur);
+        this.particles?.spawnSmokeCloud(opponent.character.worldPos);
+      }
+      for (const chaser of this.chasers) {
+        if (chaser.stepFloat < player.step) {
+          chaser.applySmoke(dur * 0.85);
+          this.particles?.spawnSmokeCloud(chaser.root.position);
+        }
+      }
+      this.particles?.spawnSmokeCloud(pos);
+      if (!player.isAI) this.showBanner('연막탄 살포! 하단 추격자 시야 차단!', 'info', 1.6);
+    }
+  }
+
+  private getItemLabel(type: ItemType): string {
+    if (type === 'boulder') return '굴러가는 바위';
+    if (type === 'ice_trap') return '빙판 함정';
+    return '연막탄';
+  }
+
+  private showBanner(text: string, tone: 'info' | 'warn' | 'danger' | 'success', duration = 2.0): void {
+    this.bannerText = text;
+    this.bannerTone = tone;
+    this.bannerTimer = duration;
+  }
+
+  private addCameraShake(role: PlayerRole, amount: number): void {
+    if (this.mode === 'versus_2p') {
+      if (role === 'p1') this.shake1 = Math.max(this.shake1, amount);
+      else this.shake2 = Math.max(this.shake2, amount);
+    } else {
+      this.shake1 = Math.max(this.shake1, amount);
+    }
+  }
+
+  // ==================== Main Loop ====================
+
+  private loop = (now: number): void => {
+    this.rafId = requestAnimationFrame(this.loop);
+    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
+    this.lastTime = now;
+
+    if (this.showcaseMode) {
+      this.updateShowcase(dt);
+      this.renderScene();
+      return;
+    }
+
+    if (this.running && !this.paused) {
+      this.updateGame(dt);
+    } else if (this.sky && this.p2) {
+      this.sky.update(dt * 0.35, this.p2.character.worldPos);
+    }
+
+    this.renderScene();
+  };
+
+  private updateShowcase(dt: number): void {
+    if (!this.stairs || !this.sky || !this.p1 || !this.p2) return;
+    this.showcaseTime += dt;
+
+    // Periodically step scenic showcase characters upward along the cloud staircase
+    if (this.showcaseTime > 0.34) {
+      this.showcaseTime = 0;
+      const maxStep = (this.stage?.targetSteps ?? 60) - 8;
+      for (const pl of [this.p1, this.p2]) {
+        if (pl.step >= maxStep) {
+          const resetStep = pl.role === 'p2' ? 14 : 7;
+          pl.step = resetStep;
+          const rn = this.stairs.getNode(resetStep)!;
+          pl.character.placeImmediately(new THREE.Vector3(rn.x, rn.y, rn.z), rn.yaw);
+        } else {
+          pl.step += 1;
+          const nn = this.stairs.getNode(pl.step)!;
+          pl.character.startStepTo(new THREE.Vector3(nn.x, nn.y, nn.z), nn.yaw, 0.28);
+        }
+      }
+    }
+
+    this.p1.character.update(dt);
+    this.p2.character.update(dt);
+    this.stairs.update(dt, this.p2.step);
+    this.particles?.update(dt);
+
+    const anchor = this.p2.character.worldPos;
+    this.sky.update(dt, anchor);
+
+    // Sweeping dramatic low-angle orbit looking up the winding stone staircase
+    const orbitAng = performance.now() * 0.00018;
+    const node = this.stairs.getNode(this.p2.step);
+    const yaw = (node?.yaw ?? 0) + Math.sin(orbitAng) * 0.45;
+    const targetCamPos = new THREE.Vector3(
+      anchor.x - Math.sin(yaw) * 6.8,
+      anchor.y + 0.6,
+      anchor.z + Math.cos(yaw) * 6.8
+    );
+    const targetLook = new THREE.Vector3(
+      anchor.x + Math.sin(yaw) * 5.2,
+      anchor.y + 4.4,
+      anchor.z - Math.cos(yaw) * 5.2
+    );
+    this.cam1Pos.lerp(targetCamPos, 1 - Math.exp(-dt * 3.5));
+    this.cam1Look.lerp(targetLook, 1 - Math.exp(-dt * 3.5));
+    this.camPrimary.position.copy(this.cam1Pos);
+    this.camPrimary.lookAt(this.cam1Look);
+  }
+
+  private updateGame(dt: number): void {
+    if (!this.stage || !this.stats || !this.stairs || !this.sky || !this.p1 || !this.p2) return;
+
+    this.elapsedSec += dt;
+    if (this.bannerTimer > 0) {
+      this.bannerTimer -= dt;
+      if (this.bannerTimer <= 0) this.bannerText = null;
+    }
+
+    // 1. Update Players & AI
+    for (const pl of [this.p1, this.p2]) {
+      if (!pl.alive) continue;
+      if (pl.stunTimer > 0) pl.stunTimer = Math.max(0, pl.stunTimer - dt);
+      if (pl.slowTimer > 0) {
+        pl.slowTimer = Math.max(0, pl.slowTimer - dt);
+        if (pl.slowTimer === 0) pl.slowFactor = 1;
+      }
+      if (pl.smokeTimer > 0) pl.smokeTimer = Math.max(0, pl.smokeTimer - dt);
+      if (pl.stepCooldown > 0) pl.stepCooldown = Math.max(0, pl.stepCooldown - dt);
+      if (pl.slingCd > 0) pl.slingCd = Math.max(0, pl.slingCd - dt);
+      if (pl.piercingCd > 0) pl.piercingCd = Math.max(0, pl.piercingCd - dt);
+      if (pl.itemUseCd > 0) pl.itemUseCd = Math.max(0, pl.itemUseCd - dt);
+
+      // Periodic sabotage item auto-recharge when Stage 3+ and all slots empty
+      const hasAnyItem = pl.items.some((it) => it !== null);
+      if (this.stage.itemsEnabled && this.stage.availableItems.length > 0 && !hasAnyItem) {
+        pl.itemAutoChargeTimer -= dt;
+        if (pl.itemAutoChargeTimer <= 0) {
+          const pool = this.stage.availableItems;
+          pl.items[0] = pool[Math.floor(Math.random() * pool.length)];
+          pl.itemAutoChargeTimer = 8.5 * this.stats.sabotageCooldownMult;
+          if (!pl.isAI) {
+            this.sound.playPickup();
+          }
+        }
+      }
+
+      if (pl.isAI) {
+        this.updateAI(pl, dt);
+      }
+
+      pl.character.setStatusVisuals(pl.slowTimer > 0, pl.role === 'p2' && pl.shieldHp > 0 && this.stage.descender.enabled);
+      pl.character.update(dt);
+    }
+
+    // 2. Update Bottom Chaser Mobs + Enrage Mechanic
+    const progress = this.p2.step / this.stage.targetSteps;
+    if (
+      !this.enrageTriggered &&
+      this.stage.chaser.enrageTriggerProgress !== null &&
+      progress >= this.stage.chaser.enrageTriggerProgress
+    ) {
+      this.enrageTriggered = true;
+      this.enrageTimer = this.stage.chaser.enrageDuration;
+      this.sound.playEnrage();
+      this.addCameraShake('p1', 0.45);
+      this.addCameraShake('p2', 0.45);
+      this.showBanner('경고! 하단 추격 몹 광폭화 가속!', 'danger', 3.0);
+    }
+    if (this.enrageTimer > 0) {
+      this.enrageTimer = Math.max(0, this.enrageTimer - dt);
+    }
+    const isEnraged = this.enrageTimer > 0;
+
+    for (const mob of this.chasers) {
+      mob.enraged = isEnraged;
+      if (mob.stunTimer > 0) mob.stunTimer = Math.max(0, mob.stunTimer - dt);
+      if (mob.slowTimer > 0) {
+        mob.slowTimer = Math.max(0, mob.slowTimer - dt);
+        if (mob.slowTimer === 0) mob.slowFactor = 1;
+      }
+      if (mob.smokeTimer > 0) mob.smokeTimer = Math.max(0, mob.smokeTimer - dt);
+
+      // Check ice traps hit by chaser mob
+      const mobStepRound = Math.round(mob.stepFloat);
+      for (let i = this.traps.length - 1; i >= 0; i--) {
+        const trap = this.traps[i];
+        if (Math.abs(trap.stepIndex - mobStepRound) <= 0) {
+          mob.applySlow(trap.slowFactor, trap.slowDuration);
+          this.sound.playIceTrap();
+          this.particles?.spawnBurst(mob.root.position.clone().add(new THREE.Vector3(0, 0.5, 0)), '#7dd3fc', 12, 3.8, 0.8);
+          this.scene.remove(trap.mesh);
+          this.traps.splice(i, 1);
+        }
+      }
+
+      let spd = mob.baseSpeed;
+      if (isEnraged) spd *= this.stage.chaser.enrageSpeedMultiplier;
+      if (mob.slowTimer > 0) spd *= mob.slowFactor;
+      if (mob.smokeTimer > 0) spd *= 0.35;
+      if (mob.stunTimer > 0) spd = 0;
+
+      // Rubber-band floor so chaser stays dramatically close enough to feel threatening
+      const targetRef = this.p1.alive ? this.p1.step : this.p2.step;
+      if (targetRef - mob.stepFloat > 24 && mob.stunTimer <= 0 && mob.slowTimer <= 0) {
+        spd *= 1.35;
+      }
+
+      mob.stepFloat = Math.max(MIN_STAIR_INDEX, mob.stepFloat + spd * dt);
+      const sampled = this.stairs.samplePath(mob.stepFloat, this.tmpPos);
+      mob.updateVisual(dt, this.tmpPos, sampled.yaw, spd / Math.max(0.5, mob.baseSpeed));
+    }
+
+    // 3. Spawn & Update Top Descender Mobs (+ Stage 7 Boss)
+    if (this.stage.descender.enabled) {
+      this.descenderSpawnTimer -= dt;
+      if (
+        this.descenderSpawnTimer <= 0 &&
+        this.descenders.length < this.stage.descender.maxActive &&
+        this.p2.step < this.stage.targetSteps - 10
+      ) {
+        this.descenderSpawnTimer = this.stage.descender.spawnInterval;
+        const count = Math.min(
+          this.stage.descender.waveSize,
+          this.stage.descender.maxActive - this.descenders.length
+        );
+        for (let i = 0; i < count; i++) {
+          const spawnStep = Math.min(this.stage.targetSteps - 1, this.p2.step + 15 + i * 3);
+          const dm = new DescenderMob(
+            spawnStep,
+            this.stage.descender.baseSpeed,
+            this.stage.descender.baseHp,
+            false,
+            0
+          );
+          this.scene.add(dm.root);
+          this.descenders.push(dm);
+        }
+      }
+
+      // Boss spawn trigger
+      if (
+        this.stage.descender.hasBoss &&
+        !this.bossSpawned &&
+        progress >= (this.stage.descender.bossSpawnProgress ?? 0.5)
+      ) {
+        this.bossSpawned = true;
+        const spawnStep = Math.min(this.stage.targetSteps - 1, this.p2.step + 18);
+        const boss = new DescenderMob(
+          spawnStep,
+          this.stage.descender.baseSpeed * 0.72,
+          this.stage.descender.bossHp ?? 10,
+          true,
+          this.stage.descender.bossShield ?? 4
+        );
+        this.scene.add(boss.root);
+        this.descenders.push(boss);
+        this.sound.playEnrage();
+        this.addCameraShake('p2', 0.5);
+        this.showBanner('보스 출현! 천공 수호자 아크론 — 방어막 파괴 후 요격!', 'danger', 3.5);
+      }
+    }
+
+    for (let i = this.descenders.length - 1; i >= 0; i--) {
+      const dm = this.descenders[i];
+      let moveSpd = dm.baseSpeed;
+
+      if (dm.isBoss) {
+        if (dm.chargeBurst > 0) {
+          dm.chargeBurst -= dt;
+          moveSpd = dm.baseSpeed * 4.4;
+        } else if (dm.chargeTelegraph > 0) {
+          dm.chargeTelegraph -= dt;
+          moveSpd = 0.15;
+          if (dm.chargeTelegraph <= 0) {
+            dm.chargeBurst = 0.65;
+            this.sound.playEnrage();
+          }
+        } else {
+          dm.chargeCooldown -= dt;
+          if (dm.chargeCooldown <= 0 && dm.stepFloat - this.p2.step < 14 && dm.stepFloat > this.p2.step + 3) {
+            dm.chargeTelegraph = 1.15;
+            dm.chargeCooldown = 5.4;
+            this.showBanner('보스 돌진 예고! 빠르게 요격하세요!', 'danger', 1.4);
+          }
+        }
+      }
+
+      dm.stepFloat -= moveSpd * dt;
+      const sampled = this.stairs.samplePath(dm.stepFloat, this.tmpPos);
+      dm.updateVisual(dt, this.tmpPos, sampled.yaw);
+
+      // Collision with leader (P2)
+      if (this.p2.alive && Math.abs(dm.stepFloat - this.p2.step) < 0.75) {
+        const knock = dm.isBoss ? 4 : 2;
+        const dmg = dm.isBoss ? 2 : 1;
+        this.p2.shieldHp = Math.max(0, this.p2.shieldHp - dmg);
+        this.p2.step = Math.max(this.p1.alive ? this.p1.step + 1 : 0, this.p2.step - knock);
+        this.p2.stunTimer = Math.max(this.p2.stunTimer, 0.55);
+        this.p2.combo = 0;
+        const kn = this.stairs.getNode(this.p2.step)!;
+        this.p2.character.startStepTo(new THREE.Vector3(kn.x, kn.y, kn.z), kn.yaw, 0.18);
+        this.p2.character.triggerHit();
+        this.sound.playStumble();
+        this.addCameraShake('p2', 0.55);
+        this.particles?.spawnBurst(this.tmpPos.clone().add(new THREE.Vector3(0, 1, 0)), '#f43f5e', 16, 5.2, 1.0);
+
+        if (!dm.isBoss) {
+          this.scene.remove(dm.root);
+          this.descenders.splice(i, 1);
+        } else {
+          dm.stepFloat += 6; // Boss rebounds upward slightly after slam
+        }
+
+        if (this.p2.shieldHp <= 0) {
+          this.finishMatch('p1', '선두(P2)가 상단 하강 몹의 공격으로 탈락했습니다!');
+          return;
+        } else {
+          this.showBanner(`상단 몹 충돌! 넉백 (-${knock}칸) · 남은 방어력 ${this.p2.shieldHp}`, 'danger', 2.0);
+        }
+        continue;
+      }
+
+      // Remove if passed far below P1
+      if (dm.stepFloat < Math.min(this.p1.step, this.p2.step) - 10) {
+        this.scene.remove(dm.root);
+        this.descenders.splice(i, 1);
+      }
+    }
+
+    // 4. Update Ranged Projectiles
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const proj = this.projectiles[i];
+      proj.life -= dt;
+      proj.stepFloat += proj.speed * dt;
+      const sampled = this.stairs.samplePath(proj.stepFloat, this.tmpPos);
+      proj.updateVisual(dt, this.tmpPos, sampled.yaw);
+
+      let consumed = false;
+      for (let j = this.descenders.length - 1; j >= 0; j--) {
+        const dm = this.descenders[j];
+        if (proj.hitIds.has(dm)) continue;
+        if (Math.abs(proj.stepFloat - dm.stepFloat) <= proj.radius) {
+          proj.hitIds.add(dm);
+          const isPiercing = proj.type === 'piercing';
+          const res = dm.takeDamage(proj.damage, isPiercing);
+          if (isPiercing) {
+            dm.stepFloat = Math.min(this.stage.targetSteps, dm.stepFloat + 2.2);
+          }
+
+          this.sound.playMobHit(res.killed);
+          this.particles?.spawnBurst(
+            this.tmpPos.clone().add(new THREE.Vector3(0, 1.1, 0)),
+            res.brokeShield ? '#38bdf8' : res.killed ? '#facc15' : '#fb7185',
+            res.killed ? 18 : 9,
+            res.killed ? 6.0 : 3.8,
+            res.killed ? 1.0 : 0.7
+          );
+
+          if (res.brokeShield) {
+            this.showBanner('보스 방어막 파괴!', 'success', 1.8);
+          }
+          if (res.killed) {
+            this.kills += 1;
+            this.scene.remove(dm.root);
+            this.descenders.splice(j, 1);
+            if (dm.isBoss) {
+              this.showBanner('천공 수호자 격파! (+대량 보너스)', 'success', 2.4);
+              this.kills += 4;
+            }
+          }
+
+          if (!isPiercing) {
+            consumed = true;
+            break;
+          }
+        }
+      }
+
+      if (consumed || proj.life <= 0 || proj.stepFloat > this.stage.targetSteps + 6) {
+        this.scene.remove(proj.mesh);
+        this.projectiles.splice(i, 1);
+      }
+    }
+
+    // 5. Update Rolling Boulders
+    for (let i = this.boulders.length - 1; i >= 0; i--) {
+      const b = this.boulders[i];
+      b.life -= dt;
+      b.stepFloat -= b.speed * dt;
+      const sampled = this.stairs.samplePath(b.stepFloat, this.tmpPos);
+      b.updateVisual(dt, this.tmpPos, sampled.yaw);
+
+      // Hit Chaser Mobs
+      for (const mob of this.chasers) {
+        if (!b.hitTargets.has(mob) && Math.abs(b.stepFloat - mob.stepFloat) < 1.25) {
+          b.hitTargets.add(mob);
+          mob.applyKnockback(b.knockbackSteps, 1.35);
+          this.sound.playBoulder();
+          this.particles?.spawnBurst(this.tmpPos.clone().add(new THREE.Vector3(0, 0.7, 0)), '#f97316', 14, 5.5, 1.0);
+        }
+      }
+
+      // Hit Opponent Player
+      const targetPlayer = b.owner === 'p2' ? this.p1 : this.p2;
+      if (
+        targetPlayer &&
+        targetPlayer.alive &&
+        !b.hitTargets.has(targetPlayer) &&
+        Math.abs(b.stepFloat - targetPlayer.step) < 1.0
+      ) {
+        b.hitTargets.add(targetPlayer);
+        const knock = Math.max(2, Math.round(b.knockbackSteps * 0.55));
+        targetPlayer.step = Math.max(0, targetPlayer.step - knock);
+        targetPlayer.stunTimer = Math.max(targetPlayer.stunTimer, 0.75);
+        targetPlayer.combo = 0;
+        const kn = this.stairs.getNode(targetPlayer.step)!;
+        targetPlayer.character.startStepTo(new THREE.Vector3(kn.x, kn.y, kn.z), kn.yaw, 0.22);
+        targetPlayer.character.triggerHit();
+        this.sound.playBoulder();
+        this.addCameraShake(targetPlayer.role, 0.5);
+        this.particles?.spawnBurst(this.tmpPos.clone().add(new THREE.Vector3(0, 0.8, 0)), '#fb923c', 16, 5.2, 0.9);
+        if (!targetPlayer.isAI) {
+          this.showBanner(`굴러가는 바위 피격! (-${knock}칸 넉백)`, 'danger', 1.8);
+        }
+      }
+
+      if (b.life <= 0 || b.stepFloat < MIN_STAIR_INDEX) {
+        this.scene.remove(b.mesh);
+        this.boulders.splice(i, 1);
+      }
+    }
+
+    // 6. Update Traps, Pickups, Stairs, Sky, Particles
+    for (let i = this.traps.length - 1; i >= 0; i--) {
+      this.traps[i].update(dt);
+      if (this.traps[i].life <= 0) {
+        this.scene.remove(this.traps[i].mesh);
+        this.traps.splice(i, 1);
+      }
+    }
+    for (const pk of this.pickups) {
+      if (!pk.collected) pk.update(dt);
+    }
+
+    this.stairs.update(dt, Math.max(this.p1.step, this.p2.step));
+    this.particles?.update(dt);
+
+    const primaryPlayer = this.mode === 'campaign_p1' ? this.p1 : this.p2;
+    this.sky.update(dt, primaryPlayer.character.worldPos);
+
+    // 7. Update Low-Angle 3rd-Person Cameras
+    this.updateCameras(dt);
+
+    // 8. Check Win / Lose conditions
+    this.checkWinConditions();
+
+    // 9. Throttled HUD broadcast (~20Hz)
+    this.hudEmitAccum += dt;
+    if (this.hudEmitAccum >= 0.05) {
+      this.hudEmitAccum = 0;
+      this.emitHud();
+    }
+  }
+
+  private updateAI(ai: PlayerRuntime, dt: number): void {
+    if (!this.stage || !this.stairs) return;
+
+    // 1. AI movement rhythm
+    if (ai.stunTimer <= 0 && ai.stepCooldown <= 0) {
+      let spd = this.stage.aiBaseSpeed;
+      if (ai.slowTimer > 0) spd *= ai.slowFactor;
+      if (ai.smokeTimer > 0) spd *= 0.48;
+
+      // Subtle dramatic pacing so chases stay exciting
+      if (ai.role === 'p1' && this.p2) {
+        const gap = this.p2.step - ai.step;
+        if (gap > 16) spd *= 1.14;
+        else if (gap < 4) spd *= 0.92;
+      }
+
+      ai.aiMoveAccum += spd * dt;
+      if (ai.aiMoveAccum >= 1) {
+        ai.aiMoveAccum -= 1;
+        const nextNode = this.stairs.getNode(ai.step + 1);
+        if (nextNode) {
+          const correct: 'straight' | 'turn' = nextNode.requiresTurn ? 'turn' : 'straight';
+          const wrong: 'straight' | 'turn' = correct === 'turn' ? 'straight' : 'turn';
+          const mistakeProb = this.stage.aiMistakeChance * (ai.smokeTimer > 0 ? 3.5 : 1);
+          const pick = Math.random() < mistakeProb ? wrong : correct;
+          this.executeStep(ai, pick);
+        }
+      }
+    }
+
+    // 2. AI combat (if P2 is AI, shoots descenders; if P1 is AI, occasionally shoots high threats)
+    ai.aiAttackCd -= dt;
+    if (ai.aiAttackCd <= 0 && this.descenders.length > 0) {
+      const threat = this.descenders.find((d) => d.stepFloat > ai.step && d.stepFloat - ai.step < 14);
+      if (threat) {
+        ai.weapon = this.descenders.length >= 2 || threat.shield > 0 ? 'piercing' : 'sling';
+        this.fireWeapon(ai);
+        ai.aiAttackCd = 0.65;
+      }
+    }
+
+    // 3. AI sabotage item use (especially P2 AI defending against P1 human!)
+    ai.aiItemCd -= dt;
+    if (ai.aiItemCd <= 0 && ai.items.some((it) => it !== null)) {
+      const chaserClose =
+        (ai.role === 'p2' && this.p1 && ai.step - this.p1.step < 12) ||
+        this.chasers.some((c) => ai.step - c.stepFloat < 12);
+      if (chaserClose) {
+        this.useSabotageItem(ai);
+        ai.aiItemCd = 3.2;
+      }
+    }
+  }
+
+  private checkWinConditions(): void {
+    if (!this.running || !this.stage || !this.p1 || !this.p2) return;
+
+    // 1. P2 reaches Summit -> P2 Wins!
+    if (this.p2.step >= this.stage.targetSteps) {
+      this.finishMatch('p2', '선두(P2)가 천공 계단 정상에 먼저 도달했습니다!');
+      return;
+    }
+
+    // 2. P1 catches up to P2 -> P1 Wins!
+    if (this.p1.alive && this.p1.step >= this.p2.step) {
+      this.finishMatch('p1', '추격자(P1)가 선두(P2)를 따라잡아 제압했습니다!');
+      return;
+    }
+
+    // 3. Bottom Chaser Mob catches P1
+    for (const mob of this.chasers) {
+      if (this.p1.alive && mob.stepFloat >= this.p1.step - 0.35) {
+        if (this.mode === 'campaign_p1') {
+          this.finishMatch('p2', '하단 추격 몹에게 붙잡혀 탈락했습니다!');
+          return;
+        } else if (this.mode === 'versus_2p') {
+          this.finishMatch('p2', 'P1이 하단 추격 몹에게 잡혀 탈락! P2 승리!');
+          return;
+        } else {
+          // In campaign_p2, AI chaser P1 is eliminated, but the bottom mob keeps chasing P2!
+          this.p1.alive = false;
+          this.p1.character.root.visible = false;
+          this.particles?.spawnBurst(this.p1.character.worldPos.clone().add(new THREE.Vector3(0, 1, 0)), '#ef4444', 18, 5.5, 1.0);
+          this.showBanner('AI 추격자 탈락! 이제 하단 추격 몹이 직접 당신을 쫓습니다!', 'warn', 2.6);
+        }
+      }
+
+      // Bottom Chaser Mob catches P2 directly
+      if (this.p2.alive && mob.stepFloat >= this.p2.step - 0.35) {
+        this.finishMatch('p1', '하단 추격 몹에게 따라잡혔습니다!');
+        return;
+      }
+    }
+  }
+
+  private finishMatch(winner: PlayerRole, reason: string): void {
+    if (!this.running || !this.stage || !this.p1 || !this.p2) return;
+    this.running = false;
+    this.paused = false;
+
+    const userRole: PlayerRole = this.mode === 'campaign_p1' ? 'p1' : 'p2';
+    const won = this.mode === 'versus_2p' ? true : winner === userRole;
+
+    if (won) this.sound.playVictory();
+    else this.sound.playDefeat();
+
+    // Calculate reward breakdown (clear reward + remaining distance + kills + time)
+    const { rewards, targetSteps } = this.stage;
+    const progressRatio = Math.min(1, Math.max(this.p1.step, this.p2.step) / targetSteps);
+    const gapSteps = Math.max(0, this.p2.step - Math.max(this.p1.alive ? this.p1.step : 0, Math.round(this.chasers[0]?.stepFloat ?? 0)));
+
+    let goldEarned = 0;
+    let stonesEarned = 0;
+    let distanceBonusGold = 0;
+    let killBonusGold = 0;
+    let timeBonusGold = 0;
+
+    if (won && this.mode !== 'versus_2p') {
+      distanceBonusGold = winner === 'p2' ? gapSteps * 8 : Math.max(0, targetSteps - this.p2.step) * 5;
+      killBonusGold = this.kills * rewards.perKillGold;
+      timeBonusGold = this.elapsedSec <= rewards.parTimeSec ? Math.round((rewards.parTimeSec - this.elapsedSec) * 4) : 0;
+      goldEarned = rewards.baseGold + distanceBonusGold + killBonusGold + timeBonusGold;
+      stonesEarned = rewards.baseStone + Math.floor(this.kills / 3);
+    } else if (this.mode === 'versus_2p') {
+      goldEarned = Math.round(rewards.baseGold * 0.6);
+      stonesEarned = Math.max(1, Math.floor(rewards.baseStone * 0.5));
+    } else {
+      // Consolation reward on defeat so upgrade loop always progresses
+      killBonusGold = this.kills * Math.round(rewards.perKillGold * 0.5);
+      goldEarned = Math.round(rewards.baseGold * 0.3 * progressRatio) + killBonusGold;
+      stonesEarned = progressRatio >= 0.45 ? 1 : 0;
+    }
+
+    const activePlayer = userRole === 'p1' ? this.p1 : this.p2;
+    const summary: MatchSummary = {
+      won,
+      winner,
+      reason,
+      stageId: this.stage.id,
+      mode: this.mode,
+      elapsedSec: Number(this.elapsedSec.toFixed(2)),
+      leaderStep: this.p2.step,
+      chaserStep: this.p1.step,
+      targetSteps,
+      kills: this.kills,
+      maxCombo: activePlayer.maxCombo,
+      goldEarned,
+      stonesEarned,
+      distanceBonusGold,
+      killBonusGold,
+      timeBonusGold,
+      newlyUnlockedStage: null,
+    };
+
+    this.emitHud();
+    this.callbacks.onMatchEnd(summary);
+  }
+
+  // ==================== Low-Angle 3rd-Person Camera ====================
+
+  private computeLowAngleCamera(
+    player: PlayerRuntime,
+    outPos: THREE.Vector3,
+    outLook: THREE.Vector3
+  ): void {
+    if (!this.stairs) return;
+    // Sample path slightly ahead so camera smoothly averages zigzags without jitter
+    const lookAhead = this.stairs.samplePath(player.step + 6.5, this.tmpPos2);
+    const curSample = this.stairs.samplePath(player.step, this.tmpPos);
+    const avgDir = new THREE.Vector3().subVectors(this.tmpPos2, this.tmpPos);
+    const horizYaw = Math.atan2(avgDir.x, -avgDir.z);
+
+    // Low-angle behind-the-back perspective:
+    // Camera sits behind and slightly below character's chest, tilting upward toward upper stairs & sky!
+    const distBack = 5.6;
+    const camX = player.character.worldPos.x - Math.sin(horizYaw) * distBack;
+    const camZ = player.character.worldPos.z + Math.cos(horizYaw) * distBack;
+    const camY = player.character.worldPos.y + 0.55; // low angle relative to ascending stairs!
+
+    outPos.set(camX, camY, camZ);
+
+    // Look ahead and upward so upcoming turns + descending mobs are clearly visible
+    outLook.set(
+      THREE.MathUtils.lerp(player.character.worldPos.x, this.tmpPos2.x, 0.72),
+      player.character.worldPos.y + 3.45,
+      THREE.MathUtils.lerp(player.character.worldPos.z, this.tmpPos2.z, 0.72)
+    );
+    void curSample;
+    void lookAhead;
+  }
+
+  private snapCameras(): void {
+    if (!this.p1 || !this.p2) return;
+    if (this.mode === 'versus_2p') {
+      this.computeLowAngleCamera(this.p1, this.cam1Pos, this.cam1Look);
+      this.computeLowAngleCamera(this.p2, this.cam2Pos, this.cam2Look);
+    } else {
+      const target = this.mode === 'campaign_p1' ? this.p1 : this.p2;
+      this.computeLowAngleCamera(target, this.cam1Pos, this.cam1Look);
+    }
+    this.camPrimary.position.copy(this.cam1Pos);
+    this.camPrimary.lookAt(this.cam1Look);
+    this.camSecondary.position.copy(this.cam2Pos);
+    this.camSecondary.lookAt(this.cam2Look);
+  }
+
+  private updateCameras(dt: number): void {
+    if (!this.p1 || !this.p2) return;
+    const smooth = 1 - Math.exp(-dt * 7.5);
+    const desiredPos = new THREE.Vector3();
+    const desiredLook = new THREE.Vector3();
+
+    if (this.mode === 'versus_2p') {
+      this.computeLowAngleCamera(this.p1, desiredPos, desiredLook);
+      this.cam1Pos.lerp(desiredPos, smooth);
+      this.cam1Look.lerp(desiredLook, smooth);
+      this.applyShakeAndSet(this.camPrimary, this.cam1Pos, this.cam1Look, this.shake1);
+
+      this.computeLowAngleCamera(this.p2, desiredPos, desiredLook);
+      this.cam2Pos.lerp(desiredPos, smooth);
+      this.cam2Look.lerp(desiredLook, smooth);
+      this.applyShakeAndSet(this.camSecondary, this.cam2Pos, this.cam2Look, this.shake2);
+    } else {
+      const target = this.mode === 'campaign_p1' ? this.p1 : this.p2;
+      this.computeLowAngleCamera(target, desiredPos, desiredLook);
+      this.cam1Pos.lerp(desiredPos, smooth);
+      this.cam1Look.lerp(desiredLook, smooth);
+      this.applyShakeAndSet(this.camPrimary, this.cam1Pos, this.cam1Look, this.shake1);
+    }
+
+    this.shake1 = Math.max(0, this.shake1 - dt * 1.8);
+    this.shake2 = Math.max(0, this.shake2 - dt * 1.8);
+  }
+
+  private applyShakeAndSet(
+    cam: THREE.PerspectiveCamera,
+    pos: THREE.Vector3,
+    look: THREE.Vector3,
+    shake: number
+  ): void {
+    if (shake > 0.005) {
+      cam.position.set(
+        pos.x + (Math.random() - 0.5) * shake * 0.55,
+        pos.y + (Math.random() - 0.5) * shake * 0.55,
+        pos.z + (Math.random() - 0.5) * shake * 0.55
+      );
+    } else {
+      cam.position.copy(pos);
+    }
+    cam.lookAt(look);
+  }
+
+  private renderScene(): void {
+    const w = this.canvas.clientWidth || window.innerWidth;
+    const h = this.canvas.clientHeight || window.innerHeight;
+
+    if (!this.showcaseMode && this.mode === 'versus_2p') {
+      const halfW = Math.floor(w / 2);
+      this.renderer.setScissorTest(true);
+
+      // Left viewport: P1 (Chaser)
+      this.camPrimary.aspect = halfW / h;
+      this.camPrimary.updateProjectionMatrix();
+      this.renderer.setViewport(0, 0, halfW, h);
+      this.renderer.setScissor(0, 0, halfW, h);
+      this.renderer.render(this.scene, this.camPrimary);
+
+      // Right viewport: P2 (Leader)
+      this.camSecondary.aspect = (w - halfW) / h;
+      this.camSecondary.updateProjectionMatrix();
+      this.renderer.setViewport(halfW, 0, w - halfW, h);
+      this.renderer.setScissor(halfW, 0, w - halfW, h);
+      this.renderer.render(this.scene, this.camSecondary);
+
+      this.renderer.setScissorTest(false);
+    } else {
+      this.renderer.setScissorTest(false);
+      this.camPrimary.aspect = w / h;
+      this.camPrimary.updateProjectionMatrix();
+      this.renderer.setViewport(0, 0, w, h);
+      this.renderer.render(this.scene, this.camPrimary);
+    }
+  }
+
+  private emitHud(): void {
+    if (!this.stage || !this.stats || !this.p1 || !this.p2 || !this.stairs) return;
+
+    const next1 = this.stairs.getNode(this.p1.step + 1);
+    const next2 = this.stairs.getNode(this.p2.step + 1);
+    const boss = this.descenders.find((d) => d.isBoss) ?? null;
+
+    const snap: HudSnapshot = {
+      stage: this.stage,
+      mode: this.mode,
+      paused: this.paused,
+      elapsedSec: this.elapsedSec,
+      p1Step: this.p1.step,
+      p2Step: this.p2.step,
+      p1Alive: this.p1.alive,
+      p1Combo: this.p1.combo,
+      p2Combo: this.p2.combo,
+      p1Stunned: this.p1.stunTimer > 0,
+      p2Stunned: this.p2.stunTimer > 0,
+      p1Slowed: this.p1.slowTimer > 0,
+      p2Slowed: this.p2.slowTimer > 0,
+      p1Smoked: this.p1.smokeTimer > 0,
+      p2Smoked: this.p2.smokeTimer > 0,
+      p1Weapon: this.p1.weapon,
+      p2Weapon: this.p2.weapon,
+      p1SlingCdRatio: Math.min(1, this.p1.slingCd / Math.max(0.01, this.stats.slingCooldown)),
+      p1PiercingCdRatio: Math.min(1, this.p1.piercingCd / Math.max(0.01, this.stats.piercingCooldown)),
+      p2SlingCdRatio: Math.min(1, this.p2.slingCd / Math.max(0.01, this.stats.slingCooldown)),
+      p2PiercingCdRatio: Math.min(1, this.p2.piercingCd / Math.max(0.01, this.stats.piercingCooldown)),
+      p1Items: [...this.p1.items],
+      p2Items: [...this.p2.items],
+      p1ItemCdRatio: Math.min(1, this.p1.itemUseCd / Math.max(0.01, 1.1 * this.stats.sabotageCooldownMult)),
+      p2ItemCdRatio: Math.min(1, this.p2.itemUseCd / Math.max(0.01, 1.1 * this.stats.sabotageCooldownMult)),
+      p2ShieldHp: this.p2.shieldHp,
+      p2MaxShieldHp: this.p2.maxShieldHp,
+      kills: this.kills,
+      chaserSteps: this.chasers.map((c) => Math.round(c.stepFloat)),
+      chaserEnraged: this.enrageTimer > 0,
+      descenderSteps: this.descenders.map((d) => ({
+        step: Math.round(d.stepFloat),
+        isBoss: d.isBoss,
+        hp: d.hp,
+        maxHp: d.maxHp,
+        shield: d.shield,
+      })),
+      trapSteps: this.traps.map((t) => ({ step: t.stepIndex, type: 'ice_trap' })),
+      boulderSteps: this.boulders.map((b) => Math.round(b.stepFloat)),
+      bannerText: this.bannerText,
+      bannerTone: this.bannerTone,
+      nextTurnHintP1: next1?.requiresTurn ? 'turn' : 'straight',
+      nextTurnHintP2: next2?.requiresTurn ? 'turn' : 'straight',
+      activeBoss: boss
+        ? {
+            name: boss.name,
+            hp: boss.hp,
+            maxHp: boss.maxHp,
+            shield: boss.shield,
+            maxShield: boss.maxShield,
+            charging: boss.chargeTelegraph > 0 || boss.chargeBurst > 0,
+          }
+        : null,
+    };
+
+    this.callbacks.onHudUpdate(snap);
+  }
+
+  private clearScene(): void {
+    this.stairs?.dispose();
+    this.sky?.dispose();
+    this.particles?.dispose();
+
+    while (this.scene.children.length > 0) {
+      this.scene.remove(this.scene.children[0]);
+    }
+
+    this.stairs = null;
+    this.sky = null;
+    this.particles = null;
+    this.p1 = null;
+    this.p2 = null;
+    this.chasers = [];
+    this.descenders = [];
+    this.projectiles = [];
+    this.boulders = [];
+    this.traps = [];
+    this.pickups = [];
+    this.bannerText = null;
+    this.bannerTimer = 0;
+  }
+
+  dispose(): void {
+    cancelAnimationFrame(this.rafId);
+    window.removeEventListener('resize', this.handleResize);
+    this.clearScene();
+    this.renderer.dispose();
+  }
+}
