@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 import { StageConfig, StairNode, StairSpecial } from '../types/game';
-import { createChiseledStoneGeometry, createStoneTextures } from './ProceduralTextures';
+import { createStoneTextures, createStylizedStairSlabGeometry } from './ProceduralTextures';
 
 export const MIN_STAIR_INDEX = -18;
 export const STEP_HEIGHT = 0.62;
 export const STEP_DISTANCE = 1.24;
-export const ZIGZAG_ANGLE = 0.64; // ~36.6 degrees left or right for vivid 3D turn clarity
+export const ZIGZAG_ANGLE = 0.64;
 
 export class StairBuilder {
   readonly group = new THREE.Group();
@@ -33,11 +33,10 @@ export class StairBuilder {
     let x = 0;
     let y = 0;
     let z = 0;
-    let baseYaw = 0; // Forward is -Z (yaw = 0 faces -Z)
+    let baseYaw = 0;
     let currentDir: -1 | 1 = 1;
     let straightCount = 0;
 
-    // Generate from 0 up to maxIndex first
     const forwardNodes: StairNode[] = [];
     for (let i = 0; i <= maxIndex; i++) {
       const r1 = this.seededRandom(i * 3.1 + 1.7);
@@ -55,11 +54,8 @@ export class StairBuilder {
         } else {
           straightCount++;
         }
-      } else if (i > targetSteps) {
-        requiresTurn = false;
       }
 
-      // Gentle sweeping curve in 3D space so the staircase winds dramatically through the clouds
       if (i > 0) {
         baseYaw += Math.sin(i * 0.085 + this.stage.id) * terrain.curveStrength;
       }
@@ -77,13 +73,13 @@ export class StairBuilder {
         else if (r2 < terrain.wobbleChance + terrain.narrowChance) special = 'narrow';
       }
 
-      const baseWidth = special === 'narrow' ? 1.25 : 1.88;
-      const baseDepth = special === 'narrow' ? 1.05 : 1.32;
-      const width = baseWidth * (0.95 + r3 * 0.1);
-      const depth = baseDepth * (0.95 + r1 * 0.1);
-      const height = 0.44 + r2 * 0.1;
+      const baseWidth = special === 'narrow' ? 1.3 : 1.94;
+      const baseDepth = special === 'narrow' ? 1.08 : 1.36;
+      const width = baseWidth * (0.96 + r3 * 0.08);
+      const depth = baseDepth * (0.96 + r1 * 0.08);
+      const height = 0.42 + r2 * 0.08;
 
-      const node: StairNode = {
+      forwardNodes.push({
         index: i,
         turnDir: currentDir,
         requiresTurn,
@@ -100,11 +96,9 @@ export class StairBuilder {
         hasArch: i > 8 && i < targetSteps - 4 && i % terrain.archInterval === 0,
         wobblePhase: r1 * Math.PI * 2,
         wobbleBroken: false,
-      };
-      forwardNodes.push(node);
+      });
     }
 
-    // Generate negative indices below 0 so chaser mobs climb out of the clouds
     const backwardNodes: StairNode[] = [];
     let bx = 0;
     let by = 0;
@@ -122,9 +116,9 @@ export class StairBuilder {
         y: by,
         z: bz,
         yaw: backYaw,
-        width: 1.9,
-        depth: 1.34,
-        height: 0.48,
+        width: 1.94,
+        depth: 1.36,
+        height: 0.44,
         special: 'normal',
         seed: Math.abs(i) * 2.13,
         hasPillar: Math.abs(i) % 6 === 0,
@@ -146,74 +140,77 @@ export class StairBuilder {
     const normalMat = new THREE.MeshStandardMaterial({
       map: stoneTex.albedo,
       bumpMap: stoneTex.bump,
-      bumpScale: 0.06,
-      roughness: 0.88,
-      metalness: 0.04,
+      bumpScale: 0.035,
+      roughness: 0.78,
+      metalness: 0.05,
     });
 
     const narrowMat = new THREE.MeshStandardMaterial({
       map: stoneTex.albedo,
       bumpMap: stoneTex.bump,
-      bumpScale: 0.07,
-      color: new THREE.Color('#9ec5e8'),
-      roughness: 0.72,
-      metalness: 0.14,
+      bumpScale: 0.04,
+      color: new THREE.Color('#a5d8ff'),
+      roughness: 0.55,
+      metalness: 0.16,
     });
 
     const wobbleMat = new THREE.MeshStandardMaterial({
       map: stoneTex.albedo,
       bumpMap: stoneTex.bump,
-      bumpScale: 0.08,
-      color: new THREE.Color('#d99382'),
-      emissive: new THREE.Color('#6b1d12'),
-      emissiveIntensity: 0.28,
-      roughness: 0.84,
+      bumpScale: 0.05,
+      color: new THREE.Color('#f0a899'),
+      emissive: new THREE.Color('#7f1d1d'),
+      emissiveIntensity: 0.25,
+      roughness: 0.72,
     });
 
     const pillarMat = new THREE.MeshStandardMaterial({
       map: stoneTex.albedo,
       bumpMap: stoneTex.bump,
-      bumpScale: 0.07,
-      color: new THREE.Color('#9e998e'),
-      roughness: 0.92,
-      metalness: 0.02,
+      bumpScale: 0.04,
+      color: new THREE.Color('#cfc6b4'),
+      roughness: 0.78,
+      metalness: 0.06,
     });
 
     const goldTrimMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#f5c96b'),
-      emissive: new THREE.Color('#b87914'),
+      color: new THREE.Color('#f6ce6e'),
+      emissive: new THREE.Color('#b47312'),
       emissiveIntensity: 0.35,
-      roughness: 0.35,
-      metalness: 0.65,
+      roughness: 0.3,
+      metalness: 0.72,
     });
 
     const turnAccentMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(this.stage.theme.accentColor),
       emissive: new THREE.Color(this.stage.theme.accentColor),
-      emissiveIntensity: 0.45,
-      roughness: 0.4,
+      emissiveIntensity: 0.55,
+      roughness: 0.32,
+      metalness: 0.35,
     });
 
-    // Pre-build 4 chiseled stone geometry variants for organic handmade look
-    const variants = [
-      createChiseledStoneGeometry(1, 1, 1, 1.1, 0.09),
-      createChiseledStoneGeometry(1, 1, 1, 2.7, 0.1),
-      createChiseledStoneGeometry(1, 1, 1, 4.3, 0.08),
-      createChiseledStoneGeometry(1, 1, 1, 6.9, 0.09),
+    // Pre-build 4 smooth rounded-bevel stylized temple stone slabs
+    const slabVariants = [
+      createStylizedStairSlabGeometry(1, 1, 1, 1.1),
+      createStylizedStairSlabGeometry(1, 1, 1, 2.7),
+      createStylizedStairSlabGeometry(1, 1, 1, 4.3),
+      createStylizedStairSlabGeometry(1, 1, 1, 6.9),
     ];
 
-    const pillarShaftGeo = new THREE.CylinderGeometry(0.42, 0.58, 16, 8);
-    const pillarCapGeo = new THREE.CylinderGeometry(0.72, 0.5, 0.55, 8);
-    const corbelGeo = new THREE.BoxGeometry(0.82, 0.32, 0.72);
-    const edgeStripGeo = new THREE.BoxGeometry(0.86, 0.05, 0.09);
+    // Smooth fluted temple column & rounded moldings
+    const pillarShaftGeo = new THREE.CylinderGeometry(0.38, 0.52, 17, 14);
+    const pillarCapGeo = new THREE.CylinderGeometry(0.68, 0.44, 0.44, 14);
+    const pillarRingGeo = new THREE.TorusGeometry(0.46, 0.06, 8, 18);
+    const corbelGeo = new THREE.CylinderGeometry(0.58, 0.36, 0.32, 12);
+    const edgeGlowGeo = new THREE.CapsuleGeometry(0.036, 0.78, 5, 10);
+    edgeGlowGeo.rotateZ(Math.PI / 2);
 
     for (const node of this.nodes) {
       const grp = new THREE.Group();
       grp.position.set(node.x, node.y, node.z);
 
-      // Slight organic rotation variance per stone block
-      const microRotY = (this.seededRandom(node.seed + 3) - 0.5) * 0.07;
-      const microTiltZ = (this.seededRandom(node.seed + 8) - 0.5) * 0.035;
+      const microRotY = (this.seededRandom(node.seed + 3) - 0.5) * 0.045;
+      const microTiltZ = (this.seededRandom(node.seed + 8) - 0.5) * 0.022;
       grp.rotation.set(0, -node.yaw + microRotY, microTiltZ);
 
       const mat =
@@ -223,55 +220,57 @@ export class StairBuilder {
             ? narrowMat
             : normalMat;
 
-      // Main chiseled stone block (top surface aligns cleanly at local y = 0)
-      const geo = variants[Math.abs(node.index) % variants.length];
-      const block = new THREE.Mesh(geo, mat);
-      block.scale.set(node.width, node.height, node.depth);
-      block.position.y = -node.height * 0.5;
-      block.castShadow = true;
-      block.receiveShadow = true;
-      grp.add(block);
+      // Smooth rounded-edge temple stone slab (top aligns cleanly at y = 0)
+      const geo = slabVariants[Math.abs(node.index) % slabVariants.length];
+      const slab = new THREE.Mesh(geo, mat);
+      slab.scale.set(node.width, node.height, node.depth);
+      slab.castShadow = true;
+      slab.receiveShadow = true;
+      grp.add(slab);
 
-      // Underside stone corbel for architectural thickness
+      // Sculpted rounded underside pedestal corbel
       const corbel = new THREE.Mesh(corbelGeo, pillarMat);
-      corbel.position.set(0, -node.height - 0.14, 0.04);
-      corbel.scale.set(node.width * 0.65, 1, node.depth * 0.65);
+      corbel.position.set(0, -node.height - 0.12, 0.02);
+      corbel.scale.set(node.width * 0.62, 1, node.depth * 0.6);
       corbel.castShadow = true;
       corbel.receiveShadow = true;
       grp.add(corbel);
 
-      // Subtle glowing rune edge on turn steps & milestone steps for clear 3D readability
+      // Clean glowing rounded rune trim on turn steps & 10-step milestones for instant readability
       if (node.requiresTurn && node.index > 0 && node.index <= this.stage.targetSteps) {
-        const strip = new THREE.Mesh(edgeStripGeo, turnAccentMat);
-        strip.scale.x = node.width * 0.8;
-        strip.position.set(0, 0.015, -node.depth * 0.42);
+        const strip = new THREE.Mesh(edgeGlowGeo, turnAccentMat);
+        strip.scale.x = node.width * 0.78;
+        strip.position.set(0, 0.015, -node.depth * 0.4);
         grp.add(strip);
       } else if (node.index > 0 && node.index % 10 === 0 && node.index < this.stage.targetSteps) {
-        const strip = new THREE.Mesh(edgeStripGeo, goldTrimMat);
-        strip.scale.x = node.width * 0.9;
-        strip.position.set(0, 0.018, -node.depth * 0.42);
+        const strip = new THREE.Mesh(edgeGlowGeo, goldTrimMat);
+        strip.scale.x = node.width * 0.86;
+        strip.position.set(0, 0.018, -node.depth * 0.4);
         grp.add(strip);
       }
 
-      // Intermittent Stone Pillar descending into the clouds
+      // Smooth Cylindrical Ancient Temple Pillar descending into the clouds
       if (node.hasPillar) {
         const cap = new THREE.Mesh(pillarCapGeo, pillarMat);
-        cap.position.set(0, -node.height - 0.35, 0);
+        cap.position.set(0, -node.height - 0.34, 0);
         cap.castShadow = true;
         cap.receiveShadow = true;
         grp.add(cap);
 
+        const collar = new THREE.Mesh(pillarRingGeo, goldTrimMat);
+        collar.rotation.x = Math.PI / 2;
+        collar.position.set(0, -node.height - 0.56, 0);
+        grp.add(collar);
+
         const shaft = new THREE.Mesh(pillarShaftGeo, pillarMat);
-        shaft.position.set(0, -node.height - 8.5, 0);
-        shaft.castShadow = false;
+        shaft.position.set(0, -node.height - 9.0, 0);
         shaft.receiveShadow = true;
         grp.add(shaft);
       }
 
-      // Intermittent Stone Arch framing the staircase
+      // Sculpted Curved Classical Temple Arch framing the stairs
       if (node.hasArch) {
-        const arch = this.createStoneArch(pillarMat, goldTrimMat);
-        arch.position.set(0, 0, 0);
+        const arch = this.createStylizedArch(pillarMat, goldTrimMat);
         grp.add(arch);
       }
 
@@ -279,7 +278,7 @@ export class StairBuilder {
       this.stairMeshes.set(node.index, grp);
     }
 
-    // Build grand Summit Temple Gate at targetSteps
+    // Build grand Stylized Sky Temple Sanctuary at targetSteps
     const summitNode = this.getNode(this.stage.targetSteps);
     if (summitNode) {
       this.summitGate = this.createSummitGate(pillarMat, goldTrimMat, turnAccentMat);
@@ -289,33 +288,38 @@ export class StairBuilder {
     }
   }
 
-  private createStoneArch(stoneMat: THREE.Material, goldMat: THREE.Material): THREE.Group {
+  private createStylizedArch(stoneMat: THREE.Material, goldMat: THREE.Material): THREE.Group {
     const arch = new THREE.Group();
-    const colGeo = new THREE.BoxGeometry(0.42, 3.6, 0.46);
-    const leftCol = new THREE.Mesh(colGeo, stoneMat);
-    leftCol.position.set(-1.38, 1.5, 0);
-    leftCol.castShadow = true;
-    leftCol.receiveShadow = true;
-    arch.add(leftCol);
+    const colGeo = new THREE.CylinderGeometry(0.21, 0.26, 3.5, 14);
+    const capGeo = new THREE.CylinderGeometry(0.32, 0.22, 0.28, 14);
+    const baseGeo = new THREE.CylinderGeometry(0.28, 0.34, 0.28, 14);
 
-    const rightCol = new THREE.Mesh(colGeo, stoneMat);
-    rightCol.position.set(1.38, 1.5, 0);
-    rightCol.castShadow = true;
-    rightCol.receiveShadow = true;
-    arch.add(rightCol);
+    for (const side of [-1, 1]) {
+      const col = new THREE.Mesh(colGeo, stoneMat);
+      col.position.set(side * 1.48, 1.75, 0);
+      col.castShadow = true;
+      col.receiveShadow = true;
+      arch.add(col);
 
-    // Curved arch lintel segments
-    const segCount = 7;
-    const segGeo = new THREE.BoxGeometry(0.56, 0.44, 0.52);
-    for (let i = 0; i < segCount; i++) {
-      const t = i / (segCount - 1);
-      const ang = Math.PI * t;
-      const seg = new THREE.Mesh(segGeo, i === 3 ? goldMat : stoneMat);
-      seg.position.set(-Math.cos(ang) * 1.38, 3.25 + Math.sin(ang) * 0.95, 0);
-      seg.rotation.z = ang - Math.PI / 2;
-      seg.castShadow = true;
-      arch.add(seg);
+      const base = new THREE.Mesh(baseGeo, stoneMat);
+      base.position.set(side * 1.48, 0.14, 0);
+      arch.add(base);
+
+      const cap = new THREE.Mesh(capGeo, goldMat);
+      cap.position.set(side * 1.48, 3.5, 0);
+      arch.add(cap);
     }
+
+    // Smooth semicircular carved arch ring (not blocky boxes!)
+    const arcMesh = new THREE.Mesh(new THREE.TorusGeometry(1.48, 0.22, 12, 24, Math.PI), stoneMat);
+    arcMesh.position.set(0, 3.5, 0);
+    arcMesh.castShadow = true;
+    arch.add(arcMesh);
+
+    // Golden keystone gem at crown of arch
+    const keystone = new THREE.Mesh(new THREE.OctahedronGeometry(0.3, 0), goldMat);
+    keystone.position.set(0, 4.98, 0);
+    arch.add(keystone);
 
     return arch;
   }
@@ -327,53 +331,63 @@ export class StairBuilder {
   ): THREE.Group {
     const gate = new THREE.Group();
 
-    // Wide sanctuary platform
-    const platform = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.6, 0.7, 10), stoneMat);
-    platform.position.set(0, -0.35, -1.2);
+    // Smooth circular marble temple sanctuary platform
+    const platform = new THREE.Mesh(new THREE.CylinderGeometry(3.3, 3.7, 0.65, 24), stoneMat);
+    platform.position.set(0, -0.32, -1.6);
     platform.receiveShadow = true;
     platform.castShadow = true;
     gate.add(platform);
 
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(2.5, 0.09, 8, 24), goldMat);
+    const upperDeck = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.85, 0.16, 24), stoneMat);
+    upperDeck.position.set(0, 0.04, -1.6);
+    upperDeck.receiveShadow = true;
+    gate.add(upperDeck);
+
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(2.55, 0.085, 10, 32), goldMat);
     ring.rotation.x = Math.PI / 2;
-    ring.position.set(0, 0.04, -1.2);
+    ring.position.set(0, 0.12, -1.6);
     gate.add(ring);
 
-    // Twin grand obelisk columns
-    const colGeo = new THREE.BoxGeometry(0.65, 5.4, 0.65);
+    // Twin classical rounded obelisk columns + sweeping golden dome arch
+    const colGeo = new THREE.CylinderGeometry(0.32, 0.42, 5.2, 16);
     for (const side of [-1, 1]) {
       const col = new THREE.Mesh(colGeo, stoneMat);
-      col.position.set(side * 2.1, 2.7, -1.2);
+      col.position.set(side * 2.15, 2.6, -1.6);
       col.castShadow = true;
       gate.add(col);
 
-      const cap = new THREE.Mesh(new THREE.OctahedronGeometry(0.45, 0), goldMat);
-      cap.position.set(side * 2.1, 5.8, -1.2);
-      gate.add(cap);
+      const collar = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.07, 8, 16), goldMat);
+      collar.rotation.x = Math.PI / 2;
+      collar.position.set(side * 2.15, 5.1, -1.6);
+      gate.add(collar);
+
+      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.34, 14, 12), goldMat);
+      orb.position.set(side * 2.15, 5.55, -1.6);
+      gate.add(orb);
     }
 
-    // Crown beam
-    const beam = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.68, 0.85), goldMat);
-    beam.position.set(0, 5.3, -1.2);
-    beam.castShadow = true;
-    gate.add(beam);
+    // Grand golden curved temple arch
+    const grandArch = new THREE.Mesh(new THREE.TorusGeometry(2.15, 0.28, 12, 28, Math.PI), goldMat);
+    grandArch.position.set(0, 5.1, -1.6);
+    grandArch.castShadow = true;
+    gate.add(grandArch);
 
-    // Floating spinning summit halo
-    const halo = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.12, 10, 28), accentMat);
-    halo.position.set(0, 3.1, -1.2);
+    // Floating spinning sky rune halo
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(1.18, 0.11, 12, 32), accentMat);
+    halo.position.set(0, 3.25, -1.6);
     gate.add(halo);
     this.beaconRing = halo;
 
-    // Skyward light beam
+    // Soft skyward light pillar
     const beamMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#fff1b8'),
+      color: new THREE.Color('#fff4c4'),
       transparent: true,
-      opacity: 0.18,
+      opacity: 0.16,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    const lightCol = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 1.4, 24, 12, 1, true), beamMat);
-    lightCol.position.set(0, 12, -1.2);
+    const lightCol = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 1.35, 24, 16, 1, true), beamMat);
+    lightCol.position.set(0, 12, -1.6);
     gate.add(lightCol);
 
     return gate;
@@ -383,10 +397,6 @@ export class StairBuilder {
     return this.nodeMap.get(Math.round(index));
   }
 
-  /**
-   * Smoothly interpolates world position & yaw along fractional stair indices
-   * (used for sliding boulders, rolling projectiles, smooth mobs, and camera lookahead).
-   */
   samplePath(fractionalStep: number, outPos: THREE.Vector3): { yaw: number; nodeA: StairNode } {
     const clamped = Math.max(
       MIN_STAIR_INDEX,
@@ -403,7 +413,6 @@ export class StairBuilder {
       THREE.MathUtils.lerp(n0.y, n1.y, t),
       THREE.MathUtils.lerp(n0.z, n1.z, t)
     );
-    // Shortest-angle yaw lerp
     let diff = n1.yaw - n0.yaw;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
@@ -414,10 +423,9 @@ export class StairBuilder {
     this.time += dt;
     if (this.beaconRing) {
       this.beaconRing.rotation.y += dt * 1.4;
-      this.beaconRing.rotation.z = Math.sin(this.time * 2.0) * 0.25;
+      this.beaconRing.rotation.z = Math.sin(this.time * 2.0) * 0.22;
     }
 
-    // Animate wobbling steps near the players
     for (const node of this.nodes) {
       if (node.special !== 'wobble') continue;
       if (Math.abs(node.index - leaderStep) > 25) continue;

@@ -1,12 +1,12 @@
 import * as THREE from 'three';
-import { StageTheme } from '../types/game';
+import { StageTheme, StairNode } from '../types/game';
 
 interface CloudCluster {
   mesh: THREE.Group;
   baseOffset: THREE.Vector3;
   driftSpeed: number;
   bobPhase: number;
-  layer: 'sea' | 'mid' | 'high';
+  layer: 'sea' | 'flank' | 'distant';
 }
 
 export class SkyAndClouds {
@@ -24,11 +24,11 @@ export class SkyAndClouds {
   private sunDir = new THREE.Vector3(0.45, 0.72, -0.52).normalize();
   private time = 0;
 
-  constructor(scene: THREE.Scene, theme: StageTheme) {
-    // 1. Atmospheric Fog
-    scene.fog = new THREE.FogExp2(new THREE.Color(theme.fogColor), theme.fogDensity);
+  constructor(scene: THREE.Scene, theme: StageTheme, stairNodes: StairNode[] = []) {
+    // 1. Gentle Atmospheric Fog (keeps forward stairs crystal-clear while softening far horizons)
+    scene.fog = new THREE.FogExp2(new THREE.Color(theme.fogColor), theme.fogDensity * 0.78);
 
-    // 2. Procedural Sky Dome with sun halo & atmospheric scattering
+    // 2. Procedural Sky Dome with warm sunlit gradient & halo
     this.skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -65,9 +65,8 @@ export class SkyAndClouds {
             col = mix(col, uTopColor, t2);
           } else {
             float td = smoothstep(0.0, -0.55, h);
-            col = mix(uHorizonColor, uHorizonColor * 0.72 + uMidColor * 0.25, td);
+            col = mix(uHorizonColor, uHorizonColor * 0.76 + uMidColor * 0.24, td);
           }
-          // Sun disc + warm atmospheric halo
           float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
           float halo = pow(sunDot, 10.0) * 0.42;
           float glow = pow(sunDot, 96.0) * 0.85;
@@ -77,11 +76,11 @@ export class SkyAndClouds {
         }
       `,
     });
-    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(260, 32, 24), this.skyMat);
+    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(280, 32, 24), this.skyMat);
     this.group.add(this.skyDome);
 
     // 3. Directional Sun Light with crisp shadows
-    this.sunLight = new THREE.DirectionalLight(new THREE.Color(theme.sunColor), 2.3);
+    this.sunLight = new THREE.DirectionalLight(new THREE.Color(theme.sunColor), 2.35);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 2;
@@ -96,19 +95,19 @@ export class SkyAndClouds {
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
-    // 4. Hemisphere & Rim Light
+    // 4. Hemisphere & Rim Light for smooth stylized character & stone shading
     this.hemiLight = new THREE.HemisphereLight(
       new THREE.Color(theme.ambientColor),
       new THREE.Color(theme.skyHorizon),
-      1.05
+      1.15
     );
     scene.add(this.hemiLight);
 
-    this.rimLight = new THREE.DirectionalLight(new THREE.Color(theme.skyHorizon), 0.75);
-    this.rimLight.position.set(-20, 12, 25);
+    this.rimLight = new THREE.DirectionalLight(new THREE.Color(theme.skyHorizon), 0.85);
+    this.rimLight.position.set(-20, 14, 25);
     scene.add(this.rimLight);
 
-    // 5. Lower Cloud Sea Plane (vast rolling cloud blanket below)
+    // 5. Lower Cloud Sea Plane (vast rolling cloud ocean strictly far below player)
     this.seaMat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
@@ -160,39 +159,39 @@ export class SkyAndClouds {
           return v;
         }
         void main() {
-          vec2 uv = vUv * 12.0 + vec2(uTime * 0.025, uTime * 0.014);
+          vec2 uv = vUv * 12.0 + vec2(uTime * 0.022, uTime * 0.012);
           float n = fbm(uv);
-          float n2 = fbm(uv * 1.8 - vec2(uTime * 0.018, 0.0));
+          float n2 = fbm(uv * 1.8 - vec2(uTime * 0.015, 0.0));
           float billow = smoothstep(0.28, 0.78, n * 0.65 + n2 * 0.35);
-          vec3 col = mix(mix(uShadowColor, uHorizonColor, 0.6), uCloudColor, billow);
-          float edgeFade = 1.0 - smoothstep(70.0, 210.0, vDist);
-          float alpha = clamp(0.45 + billow * 0.5, 0.0, 0.94) * edgeFade;
+          vec3 col = mix(mix(uShadowColor, uHorizonColor, 0.62), uCloudColor, billow);
+          float edgeFade = 1.0 - smoothstep(75.0, 220.0, vDist);
+          float alpha = clamp(0.48 + billow * 0.48, 0.0, 0.94) * edgeFade;
           gl_FragColor = vec4(col, alpha);
         }
       `,
     });
-    this.seaPlane = new THREE.Mesh(new THREE.PlaneGeometry(420, 420), this.seaMat);
+    this.seaPlane = new THREE.Mesh(new THREE.PlaneGeometry(460, 460), this.seaMat);
     this.seaPlane.rotation.x = -Math.PI / 2;
     this.group.add(this.seaPlane);
 
-    // 6. Multi-layer 3D volumetric cloud clusters
-    this.buildCloudLayers(theme);
+    // 6. Smooth Sculpted Stylized Fluffy Clouds strictly outside the staircase corridor!
+    this.buildSmoothCloudLayers(theme, stairNodes);
 
     // 7. Sunlit floating air motes for altitude sensation
-    const moteCount = 160;
+    const moteCount = 140;
     const motePositions = new Float32Array(moteCount * 3);
     for (let i = 0; i < moteCount; i++) {
-      motePositions[i * 3] = (Math.random() - 0.5) * 46;
-      motePositions[i * 3 + 1] = (Math.random() - 0.5) * 36;
-      motePositions[i * 3 + 2] = (Math.random() - 0.5) * 46;
+      motePositions[i * 3] = (Math.random() - 0.5) * 44;
+      motePositions[i * 3 + 1] = (Math.random() - 0.5) * 34;
+      motePositions[i * 3 + 2] = (Math.random() - 0.5) * 44;
     }
     const moteGeo = new THREE.BufferGeometry();
     moteGeo.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
     const moteMat = new THREE.PointsMaterial({
       color: new THREE.Color(theme.sunColor),
-      size: 0.18,
+      size: 0.16,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.5,
       depthWrite: false,
     });
     this.motes = new THREE.Points(moteGeo, moteMat);
@@ -201,89 +200,132 @@ export class SkyAndClouds {
     scene.add(this.group);
   }
 
-  private buildCloudLayers(theme: StageTheme): void {
-    const puffGeo = new THREE.IcosahedronGeometry(1, 2);
-    const cloudMat = new THREE.MeshStandardMaterial({
+  /**
+   * Checks whether a candidate 3D cloud position stays safely outside the staircase & camera sightline.
+   */
+  private isSafeFromStairs(x: number, y: number, z: number, minRadius: number, stairNodes: StairNode[]): boolean {
+    if (stairNodes.length === 0) return true;
+    const minSq = minRadius * minRadius;
+    for (let i = 0; i < stairNodes.length; i += 2) {
+      const n = stairNodes[i];
+      if (Math.abs(n.y - y) > 16) continue;
+      const dx = n.x - x;
+      const dz = n.z - z;
+      if (dx * dx + dz * dz < minSq) return false;
+    }
+    return true;
+  }
+
+  private buildSmoothCloudLayers(theme: StageTheme, stairNodes: StairNode[]): void {
+    // Smooth high-segment spheres (NOT flat-shaded polyhedra) for soft painterly Ghibli/Zelda clouds!
+    const puffGeo = new THREE.SphereGeometry(1, 18, 14);
+    const cloudTopMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(theme.cloudTint),
+      emissive: new THREE.Color(theme.cloudTint),
+      emissiveIntensity: 0.14,
+      roughness: 0.92,
+      metalness: 0.0,
+      flatShading: false,
+    });
+    const cloudBaseMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(theme.cloudTint).lerp(new THREE.Color(theme.skyMid), 0.18),
       roughness: 0.95,
       metalness: 0.0,
-      flatShading: true,
-      transparent: true,
-      opacity: 0.9,
+      flatShading: false,
     });
 
-    const createCluster = (
+    const createFluffyCluster = (
       x: number,
       y: number,
       z: number,
       scale: number,
-      layer: 'sea' | 'mid' | 'high'
+      layer: 'sea' | 'flank' | 'distant'
     ) => {
       const grp = new THREE.Group();
-      const puffCount = layer === 'sea' ? 6 : 5;
-      for (let i = 0; i < puffCount; i++) {
-        const puff = new THREE.Mesh(puffGeo, cloudMat);
-        const ang = (i / puffCount) * Math.PI * 2 + Math.random() * 0.6;
-        const rad = i === 0 ? 0 : (0.9 + Math.random() * 1.1) * scale;
-        const sx = (1.3 + Math.random() * 0.9) * scale;
-        const sy = (0.55 + Math.random() * 0.35) * scale;
-        const sz = (1.1 + Math.random() * 0.8) * scale;
-        puff.scale.set(sx, sy, sz);
-        puff.position.set(
-          Math.cos(ang) * rad,
-          (Math.random() - 0.35) * scale * 0.45,
-          Math.sin(ang) * rad
-        );
-        grp.add(puff);
+
+      // Flat wide base pillows + billowy rounded cumulus domes on top
+      const basePuffs = [
+        { ox: 0, oy: -0.15, oz: 0, sx: 1.9, sy: 0.72, sz: 1.5 },
+        { ox: -1.15, oy: -0.22, oz: 0.2, sx: 1.35, sy: 0.62, sz: 1.2 },
+        { ox: 1.2, oy: -0.2, oz: -0.15, sx: 1.4, sy: 0.65, sz: 1.25 },
+      ];
+      for (const p of basePuffs) {
+        const mesh = new THREE.Mesh(puffGeo, cloudBaseMat);
+        mesh.position.set(p.ox * scale, p.oy * scale, p.oz * scale);
+        mesh.scale.set(p.sx * scale, p.sy * scale, p.sz * scale);
+        grp.add(mesh);
       }
+
+      const topPuffs = [
+        { ox: -0.35, oy: 0.42, oz: 0.05, sx: 1.25, sy: 1.0, sz: 1.15 },
+        { ox: 0.55, oy: 0.34, oz: -0.1, sx: 1.12, sy: 0.88, sz: 1.05 },
+        { ox: -1.0, oy: 0.12, oz: -0.15, sx: 0.92, sy: 0.72, sz: 0.9 },
+        { ox: 1.1, oy: 0.14, oz: 0.18, sx: 0.88, sy: 0.68, sz: 0.85 },
+      ];
+      for (const p of topPuffs) {
+        const mesh = new THREE.Mesh(puffGeo, cloudTopMat);
+        mesh.position.set(p.ox * scale, p.oy * scale, p.oz * scale);
+        mesh.scale.set(p.sx * scale, p.sy * scale, p.sz * scale);
+        grp.add(mesh);
+      }
+
+      grp.rotation.y = Math.random() * Math.PI * 2;
       grp.position.set(x, y, z);
       this.group.add(grp);
       this.clouds.push({
         mesh: grp,
         baseOffset: new THREE.Vector3(x, y, z),
-        driftSpeed: 0.45 + Math.random() * 0.85,
+        driftSpeed: 0.3 + Math.random() * 0.45,
         bobPhase: Math.random() * Math.PI * 2,
         layer,
       });
     };
 
-    // Lower sea billows (always below player)
-    for (let i = 0; i < 24; i++) {
-      const ang = (i / 24) * Math.PI * 2 + Math.random() * 0.25;
-      const dist = 16 + Math.random() * 68;
-      createCluster(
+    // 1. Lower cloud sea pillows (always strictly far BELOW the player's feet!)
+    for (let i = 0; i < 22; i++) {
+      const ang = (i / 22) * Math.PI * 2 + Math.random() * 0.25;
+      const dist = 20 + Math.random() * 72;
+      createFluffyCluster(
         Math.cos(ang) * dist,
-        -15 - Math.random() * 10,
+        -20 - Math.random() * 8,
         Math.sin(ang) * dist,
-        3.2 + Math.random() * 2.8,
+        3.4 + Math.random() * 2.6,
         'sea'
       );
     }
 
-    // Mid-altitude dramatic flanking clouds around the ascending stair tower
-    for (let i = 0; i < 34; i++) {
-      const ang = Math.random() * Math.PI * 2;
-      const dist = 18 + Math.random() * 65;
-      createCluster(
-        Math.cos(ang) * dist,
-        -6 + i * 3.4 + (Math.random() - 0.5) * 4,
-        Math.sin(ang) * dist,
-        2.0 + Math.random() * 2.2,
-        'mid'
-      );
+    // 2. Flanking scenic clouds placed STRICTLY to the far left/right of the stair corridor (never blocking stairs!)
+    if (stairNodes.length > 0) {
+      const stepStride = Math.max(6, Math.floor(stairNodes.length / 26));
+      for (let idx = 4; idx < stairNodes.length; idx += stepStride) {
+        const node = stairNodes[idx];
+        const side = (idx / stepStride) % 2 === 0 ? 1 : -1;
+        // Perpendicular vector to stair direction
+        const perpX = Math.cos(node.yaw);
+        const perpZ = Math.sin(node.yaw);
+        const lateralDist = 26 + Math.random() * 34;
+        const cx = node.x + perpX * side * lateralDist;
+        const cz = node.z + perpZ * side * lateralDist;
+        const cy = node.y - 3 + (Math.random() - 0.5) * 6;
+        const scale = 2.4 + Math.random() * 2.2;
+
+        // Guarantee zero overlap with any curving part of the staircase (keep-out radius >= 22)
+        if (this.isSafeFromStairs(cx, cy, cz, 22, stairNodes)) {
+          createFluffyCluster(cx, cy, cz, scale, 'flank');
+        }
+      }
     }
 
-    // High distant wispy clouds
+    // 3. Distant horizon cumulus banks (far away, purely scenic backdrop)
     for (let i = 0; i < 16; i++) {
-      const ang = Math.random() * Math.PI * 2;
-      const dist = 42 + Math.random() * 75;
-      createCluster(
-        Math.cos(ang) * dist,
-        24 + i * 7.2,
-        Math.sin(ang) * dist,
-        3.5 + Math.random() * 2.4,
-        'high'
-      );
+      const ang = (i / 16) * Math.PI * 2 + Math.random() * 0.2;
+      const dist = 78 + Math.random() * 60;
+      const cx = Math.cos(ang) * dist;
+      const cz = Math.sin(ang) * dist;
+      const cy = 12 + i * 5.2;
+      if (this.isSafeFromStairs(cx, cy, cz, 32, stairNodes)) {
+        createFluffyCluster(cx, cy, cz, 4.2 + Math.random() * 2.6, 'distant');
+      }
     }
   }
 
@@ -291,36 +333,34 @@ export class SkyAndClouds {
     this.time += dt;
     this.skyDome.position.copy(anchorPos);
 
-    // Keep shadow-casting directional sun centered around the active action
     this.sunLight.position.copy(anchorPos).addScaledVector(this.sunDir, 42);
     this.sunLight.target.position.copy(anchorPos).add(new THREE.Vector3(0, 4, 0));
     this.sunLight.target.updateMatrixWorld();
 
-    // Cloud sea stays gracefully below player, rising slowly with altitude
-    const seaY = Math.max(-18, anchorPos.y - 24);
+    // Lower cloud sea stays well below player (never rises near current stairs!)
+    const seaY = Math.max(-24, anchorPos.y - 26);
     this.seaPlane.position.set(anchorPos.x, seaY, anchorPos.z);
     this.seaMat.uniforms.uTime.value = this.time;
 
-    // Update 3D clouds
     for (const c of this.clouds) {
-      const driftX = Math.sin(this.time * 0.08 * c.driftSpeed + c.bobPhase) * 4.5;
-      const bobY = Math.sin(this.time * 0.45 + c.bobPhase) * 0.4;
+      // Gentle drift bounded within ±2.2 units so flanking clouds never wander into the stair corridor
+      const driftX = Math.sin(this.time * 0.09 * c.driftSpeed + c.bobPhase) * 2.1;
+      const bobY = Math.sin(this.time * 0.42 + c.bobPhase) * 0.35;
       if (c.layer === 'sea') {
         c.mesh.position.set(
           anchorPos.x + c.baseOffset.x + driftX,
-          seaY + 4 + (c.baseOffset.y + 18) * 0.4 + bobY,
+          seaY + 3.5 + (c.baseOffset.y + 20) * 0.35 + bobY,
           anchorPos.z + c.baseOffset.z
         );
       } else {
         c.mesh.position.set(
-          c.baseOffset.x + driftX + anchorPos.x * 0.25,
+          c.baseOffset.x + driftX,
           c.baseOffset.y + bobY,
-          c.baseOffset.z + anchorPos.z * 0.25
+          c.baseOffset.z
         );
       }
     }
 
-    // Floating sunlit motes follow anchor
     this.motes.position.set(anchorPos.x, anchorPos.y + 4, anchorPos.z);
     this.motes.rotation.y += dt * 0.03;
   }

@@ -36,7 +36,11 @@ export interface StoneMaterialSet {
   bump: THREE.CanvasTexture;
 }
 
-export function createStoneTextures(baseHex = '#c6bfb0'): StoneMaterialSet {
+/**
+ * Generates warm stylized painterly limestone / ancient temple masonry textures
+ * that harmonize smoothly with stylized Zelda / Monster Hunter Mini 3D characters.
+ */
+export function createStoneTextures(baseHex = '#ddd3be'): StoneMaterialSet {
   const size = 256;
   const colorCanvas = document.createElement('canvas');
   colorCanvas.width = size;
@@ -48,7 +52,8 @@ export function createStoneTextures(baseHex = '#c6bfb0'): StoneMaterialSet {
   bumpCanvas.height = size;
   const bCtx = bumpCanvas.getContext('2d')!;
 
-  const baseColor = new THREE.Color(baseHex);
+  // Lift stone tint slightly toward warm sunlit temple limestone for cohesive fantasy palette
+  const baseColor = new THREE.Color(baseHex).lerp(new THREE.Color('#efe7d6'), 0.32);
   const br = Math.round(baseColor.r * 255);
   const bg = Math.round(baseColor.g * 255);
   const bb = Math.round(baseColor.b * 255);
@@ -59,37 +64,34 @@ export function createStoneTextures(baseHex = '#c6bfb0'): StoneMaterialSet {
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const idx = (y * size + x) * 4;
-      const nx = x / 32;
-      const ny = y / 32;
-      const n1 = fbm(nx, ny, 4);
-      const n2 = fbm(nx * 3.4 + 13.7, ny * 3.4 + 5.2, 3);
-      const grain = (hash2d(x, y) - 0.5) * 0.08;
+      const nx = x / 42;
+      const ny = y / 42;
+      const n1 = fbm(nx, ny, 3);
+      const n2 = fbm(nx * 2.6 + 13.7, ny * 2.6 + 5.2, 2);
 
-      // Subtle chipped stone bevel near border
-      const edgeX = Math.min(x, size - 1 - x) / 14;
-      const edgeY = Math.min(y, size - 1 - y) / 14;
+      // Soft rounded edge ambient occlusion
+      const edgeX = Math.min(x, size - 1 - x) / 20;
+      const edgeY = Math.min(y, size - 1 - y) / 20;
       const edgeFactor = Math.min(1, Math.min(edgeX, edgeY));
-      const bevelShade = 0.78 + 0.22 * edgeFactor;
+      const bevelShade = 0.86 + 0.14 * edgeFactor;
 
-      // Subtle cracks
-      const crackField = Math.abs(fbm(nx * 2.1 + 4.1, ny * 2.1 + 9.3, 3) - 0.5);
-      const crackMask = crackField < 0.018 ? 0.55 : 1.0;
+      // Subtle warm painterly stone variation (clean, non-noisy)
+      const shade = (0.86 + n1 * 0.2 + (n2 - 0.5) * 0.08) * bevelShade;
 
-      // Subtle moss / lichen flecks near edges
-      const mossNoise = fbm(nx * 2.5 + 21.0, ny * 2.5 + 3.0, 3);
-      const mossAmount = edgeFactor < 0.85 && mossNoise > 0.64 ? (mossNoise - 0.64) * 1.4 : 0;
+      // Soft stylized moss hints only in corners
+      const mossNoise = fbm(nx * 2.2 + 21.0, ny * 2.2 + 3.0, 2);
+      const mossAmount = edgeFactor < 0.55 && mossNoise > 0.66 ? (mossNoise - 0.66) * 1.1 : 0;
 
-      const shade = (0.74 + n1 * 0.36 + (n2 - 0.5) * 0.14 + grain) * bevelShade * crackMask;
-      const r = Math.min(255, Math.max(0, br * shade * (1 - mossAmount * 0.45) + 52 * mossAmount));
-      const g = Math.min(255, Math.max(0, bg * shade * (1 - mossAmount * 0.25) + 92 * mossAmount));
-      const b = Math.min(255, Math.max(0, bb * shade * (1 - mossAmount * 0.55) + 46 * mossAmount));
+      const r = Math.min(255, Math.max(0, br * shade * (1 - mossAmount * 0.38) + 64 * mossAmount));
+      const g = Math.min(255, Math.max(0, bg * shade * (1 - mossAmount * 0.16) + 128 * mossAmount));
+      const b = Math.min(255, Math.max(0, bb * shade * (1 - mossAmount * 0.45) + 74 * mossAmount));
 
       colorImg.data[idx] = r;
       colorImg.data[idx + 1] = g;
       colorImg.data[idx + 2] = b;
       colorImg.data[idx + 3] = 255;
 
-      const h = Math.min(255, Math.max(0, (n1 * 0.65 + n2 * 0.35) * 255 * bevelShade * crackMask));
+      const h = Math.min(255, Math.max(0, (n1 * 0.7 + n2 * 0.3) * 255 * bevelShade));
       bumpImg.data[idx] = h;
       bumpImg.data[idx + 1] = h;
       bumpImg.data[idx + 2] = h;
@@ -100,10 +102,10 @@ export function createStoneTextures(baseHex = '#c6bfb0'): StoneMaterialSet {
   cCtx.putImageData(colorImg, 0, 0);
   bCtx.putImageData(bumpImg, 0, 0);
 
-  // Carved subtle masonry seam lines
-  cCtx.strokeStyle = 'rgba(40,35,30,0.22)';
-  cCtx.lineWidth = 2;
-  cCtx.strokeRect(5, 5, size - 10, size - 10);
+  // Subtle carved temple inset border line
+  cCtx.strokeStyle = 'rgba(92, 78, 60, 0.18)';
+  cCtx.lineWidth = 3;
+  cCtx.strokeRect(12, 12, size - 24, size - 24);
 
   const albedo = new THREE.CanvasTexture(colorCanvas);
   albedo.wrapS = THREE.RepeatWrapping;
@@ -127,19 +129,19 @@ export function createIceTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
 
   const grad = ctx.createRadialGradient(size / 2, size / 2, 6, size / 2, size / 2, size / 2);
-  grad.addColorStop(0, '#e0f7ff');
-  grad.addColorStop(0.6, '#7dd3fc');
+  grad.addColorStop(0, '#f0f9ff');
+  grad.addColorStop(0.55, '#7dd3fc');
   grad.addColorStop(1, '#0284c7');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
 
-  ctx.strokeStyle = 'rgba(255,255,255,0.65)';
-  ctx.lineWidth = 2;
-  for (let i = 0; i < 8; i++) {
-    const ang = (i / 8) * Math.PI * 2;
+  ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+  ctx.lineWidth = 2.5;
+  for (let i = 0; i < 6; i++) {
+    const ang = (i / 6) * Math.PI * 2;
     ctx.beginPath();
     ctx.moveTo(size / 2, size / 2);
-    ctx.lineTo(size / 2 + Math.cos(ang) * 54, size / 2 + Math.sin(ang) * 54);
+    ctx.lineTo(size / 2 + Math.cos(ang) * 52, size / 2 + Math.sin(ang) * 52);
     ctx.stroke();
   }
 
@@ -149,64 +151,87 @@ export function createIceTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Generates a chiseled, rough-hewn stone block BufferGeometry with beveled edges
- * and subtle organic vertex displacement so stairs never look like flat boxes.
+ * Generates a smooth, rounded-edge stylized ancient temple stone slab using ExtrudeGeometry
+ * with bevels (eliminating harsh voxel/box silhouettes while preserving hand-carved charm).
  */
-export function createChiseledStoneGeometry(
+export function createStylizedStairSlabGeometry(
   width: number,
   height: number,
   depth: number,
-  seed: number,
-  bevel = 0.08
+  seed: number
 ): THREE.BufferGeometry {
-  const geo = new THREE.BoxGeometry(width, height, depth, 4, 2, 4);
-  const pos = geo.attributes.position;
   const hw = width * 0.5;
-  const hh = height * 0.5;
   const hd = depth * 0.5;
+  const r = Math.min(width, depth) * 0.16;
 
+  // Rounded rectangle footprint in XZ
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw + r, -hd);
+  shape.lineTo(hw - r, -hd);
+  shape.quadraticCurveTo(hw, -hd, hw, -hd + r);
+  shape.lineTo(hw, hd - r);
+  shape.quadraticCurveTo(hw, hd, hw - r, hd);
+  shape.lineTo(-hw + r, hd);
+  shape.quadraticCurveTo(-hw, hd, -hw, hd - r);
+  shape.lineTo(-hw, -hd + r);
+  shape.quadraticCurveTo(-hw, -hd, -hw + r, -hd);
+
+  const bevel = Math.min(0.08, height * 0.22);
+  const extrudeDepth = Math.max(0.08, height - bevel * 2);
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: extrudeDepth,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel * 0.9,
+    bevelSegments: 3,
+    curveSegments: 6,
+  });
+
+  // Rotate so extrusion lies along Y, centered cleanly with top walking surface at y = 0
+  geo.rotateX(Math.PI / 2);
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox!;
+  geo.translate(0, -bb.max.y, 0);
+
+  // Subtle hand-carved organic taper & slight weathering on lower surface (keep top flat & smooth)
+  const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     let x = pos.getX(i);
     let y = pos.getY(i);
     let z = pos.getZ(i);
 
-    const ax = Math.abs(x) / hw;
-    const ay = Math.abs(y) / hh;
-    const az = Math.abs(z) / hd;
-
-    // Bevel corners & upper edges
-    if (ay > 0.85 && (ax > 0.85 || az > 0.85)) {
-      x *= 1 - bevel * 0.65;
-      z *= 1 - bevel * 0.65;
-      y -= bevel * 0.25 * Math.sign(y);
+    if (y < -height * 0.45) {
+      // Taper underside gently like carved temple masonry
+      const taper = 0.9;
+      x *= taper;
+      z *= taper;
+      const n = (hash2d(x * 2.3 + seed * 9.7, z * 2.3 + seed * 4.1) - 0.5) * 0.03;
+      x += n;
+      z += n;
     }
-    if (ax > 0.85 && az > 0.85) {
-      x *= 1 - bevel * 0.5;
-      z *= 1 - bevel * 0.5;
-    }
-
-    // Taper bottom slightly like carved masonry block
-    if (y < 0) {
-      x *= 0.93;
-      z *= 0.93;
-    }
-
-    // Organic stone roughness (keep top walking plane relatively flat)
-    const n = hash2d(x * 3.1 + seed * 17.3, z * 3.7 + y * 5.3 + seed * 9.1) - 0.5;
-    const n2 = hash2d(y * 7.1 + seed * 5.7, x * 4.3 - z * 2.9) - 0.5;
-    if (y > hh * 0.7) {
-      y += n * 0.025;
-      x += n2 * 0.03;
-      z += n * 0.03;
-    } else {
-      x += n * 0.065;
-      y += n2 * 0.045;
-      z += n2 * 0.065;
-    }
-
     pos.setXYZ(i, x, y, z);
   }
 
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Generates a smooth stylized rounded boulder (organic displaced sphere, non-voxel).
+ */
+export function createStylizedBoulderGeometry(radius: number, seed: number): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(radius, 18, 14);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const len = Math.hypot(x, y, z) || 1;
+    const n = fbm((x / len) * 2.2 + seed, (y / len) * 2.2 + (z / len) * 1.8, 3);
+    const disp = 0.84 + n * 0.3;
+    pos.setXYZ(i, x * disp, y * disp, z * disp);
+  }
   geo.computeVertexNormals();
   return geo;
 }

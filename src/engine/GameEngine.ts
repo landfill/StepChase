@@ -193,8 +193,8 @@ export class GameEngine {
     this.paused = false;
     this.stage = stage;
 
-    this.sky = new SkyAndClouds(this.scene, stage.theme);
     this.stairs = new StairBuilder(stage);
+    this.sky = new SkyAndClouds(this.scene, stage.theme, this.stairs.nodes);
     this.scene.add(this.stairs.group);
     this.particles = new ParticleSystem(this.scene);
 
@@ -231,8 +231,8 @@ export class GameEngine {
     this.enrageTriggered = false;
     this.enrageTimer = 0;
 
-    this.sky = new SkyAndClouds(this.scene, stage.theme);
     this.stairs = new StairBuilder(stage);
+    this.sky = new SkyAndClouds(this.scene, stage.theme, this.stairs.nodes);
     this.scene.add(this.stairs.group);
     this.particles = new ParticleSystem(this.scene);
 
@@ -308,8 +308,8 @@ export class GameEngine {
     this.enrageTriggered = false;
     this.enrageTimer = 0;
 
-    this.sky = new SkyAndClouds(this.scene, stage.theme);
     this.stairs = new StairBuilder(stage);
+    this.sky = new SkyAndClouds(this.scene, stage.theme, this.stairs.nodes);
     this.scene.add(this.stairs.group);
     this.particles = new ParticleSystem(this.scene);
 

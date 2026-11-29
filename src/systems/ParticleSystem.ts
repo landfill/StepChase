@@ -14,8 +14,8 @@ interface Particle {
 export class ParticleSystem {
   readonly group = new THREE.Group();
   private particles: Particle[] = [];
-  private boxGeo = new THREE.BoxGeometry(0.16, 0.16, 0.16);
-  private icoGeo = new THREE.IcosahedronGeometry(0.22, 0);
+  private boxGeo = new THREE.SphereGeometry(0.11, 8, 6);
+  private icoGeo = new THREE.SphereGeometry(0.22, 10, 8);
 
   constructor(scene: THREE.Scene) {
     scene.add(this.group);
