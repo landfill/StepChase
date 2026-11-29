@@ -177,27 +177,52 @@ export class SkyAndClouds {
     // 6. Smooth Sculpted Stylized Fluffy Clouds strictly outside the staircase corridor!
     this.buildSmoothCloudLayers(theme, stairNodes);
 
-    // 7. Sunlit floating air motes for altitude sensation
-    const moteCount = 140;
+    // 7. Soft circular glowing sky motes / stars (radial glow texture prevents WebGL square points!)
+    const moteCount = 120;
     const motePositions = new Float32Array(moteCount * 3);
     for (let i = 0; i < moteCount; i++) {
-      motePositions[i * 3] = (Math.random() - 0.5) * 44;
-      motePositions[i * 3 + 1] = (Math.random() - 0.5) * 34;
-      motePositions[i * 3 + 2] = (Math.random() - 0.5) * 44;
+      // Keep motes outside a 10-unit inner radius so they never loom huge right in front of the camera
+      const angle = Math.random() * Math.PI * 2;
+      const radius = 12 + Math.random() * 34;
+      motePositions[i * 3] = Math.cos(angle) * radius;
+      motePositions[i * 3 + 1] = (Math.random() - 0.35) * 32;
+      motePositions[i * 3 + 2] = Math.sin(angle) * radius;
     }
     const moteGeo = new THREE.BufferGeometry();
     moteGeo.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
     const moteMat = new THREE.PointsMaterial({
       color: new THREE.Color(theme.sunColor),
-      size: 0.16,
+      map: this.createSoftCircleTexture(),
+      size: 0.42,
       transparent: true,
-      opacity: 0.5,
+      opacity: 0.72,
+      alphaTest: 0.02,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
     });
     this.motes = new THREE.Points(moteGeo, moteMat);
     this.group.add(this.motes);
 
     scene.add(this.group);
+  }
+
+  private createSoftCircleTexture(): THREE.CanvasTexture {
+    const size = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const half = size / 2;
+    const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+    grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+    grad.addColorStop(0.28, 'rgba(255, 252, 235, 0.85)');
+    grad.addColorStop(0.62, 'rgba(255, 245, 210, 0.25)');
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
   }
 
   /**

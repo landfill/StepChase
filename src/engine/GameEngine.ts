@@ -1664,21 +1664,33 @@ export class GameEngine {
   private checkWinConditions(): void {
     if (!this.running || !this.stage || !this.p1 || !this.p2) return;
 
-    // 1. P2 reaches Summit -> always allow clearing even if tutorial steps were skipped (never get stuck!)
-    if (this.p2.step >= this.stage.targetSteps) {
-      if (this.tutorial && this.tutorial.role === 'p1') {
-        // In P1 Chaser tutorial, only trigger P2 win during final sprint Step 4
-        if (this.tutorial.stepIndex >= 4) {
-          this.finishMatch('p2', '선두(P2)가 먼저 정상에 도달했습니다! 다시 도전해 따라잡아 보세요.');
+    // Tutorial-specific safe win checks (prevent early defeat during training, NEVER deadlock at summit!)
+    if (this.tutorial) {
+      if (this.tutorial.role === 'p2') {
+        if (this.p2.step >= this.stage.targetSteps) {
+          this.finishMatch('p2', '선두(P2) 튜토리얼 완료! 천공 계단 정상에 도달했습니다!');
+          return;
         }
-        return;
+        if (this.tutorial.stepIndex < 4) return;
+      } else {
+        // Chaser (P1) tutorial: reaching summit OR catching P2 always completes cleanly
+        if (this.p1.step >= this.stage.targetSteps) {
+          this.finishMatch('p1', '추격자(P1) 튜토리얼 완료! 정상까지 완벽하게 등반했습니다!');
+          return;
+        }
+        if (this.p1.alive && this.p1.step >= this.p2.step && (this.tutorial.stepIndex >= 4 || this.p1.step >= this.stage.targetSteps - 8)) {
+          this.finishMatch('p1', '추격자(P1) 튜토리얼 완료! 선두(P2)를 따라잡아 제압했습니다!');
+          return;
+        }
+        if (this.tutorial.stepIndex < 4) return;
       }
+    }
+
+    // 1. P2 reaches Summit -> P2 Wins!
+    if (this.p2.step >= this.stage.targetSteps) {
       this.finishMatch('p2', '선두(P2)가 천공 계단 정상에 먼저 도달했습니다!');
       return;
     }
-
-    // During tutorial Steps 0..3, protect player from accidental defeat/early catch
-    if (this.tutorial && this.tutorial.stepIndex < 4) return;
 
     // 2. P1 catches up to P2 -> P1 Wins!
     if (this.p1.alive && this.p1.step >= this.p2.step) {
@@ -2033,13 +2045,19 @@ export class GameEngine {
     };
   }
 
-  private spawnTrainingDescender(offsetAbovePlayer: number, speed = 0.65): void {
-    if (!this.stage || !this.p1 || !this.p2 || !this.tutorial) return;
+  private spawnTrainingDescender(offsetAbovePlayer: number, speed = 0.65): boolean {
+    if (!this.stage || !this.p1 || !this.p2 || !this.tutorial) return false;
     const pl = this.tutorial.role === 'p1' ? this.p1 : this.p2;
-    const spawnStep = Math.min(this.stage.targetSteps - 2, pl.step + offsetAbovePlayer);
+    const maxAllowedStep = this.stage.targetSteps - 1;
+    // Never spawn a training target below or right on top of the player (which makes it unhittable!)
+    if (pl.step >= maxAllowedStep - 2) {
+      return false;
+    }
+    const spawnStep = Math.min(maxAllowedStep, Math.max(pl.step + 4, pl.step + offsetAbovePlayer));
     const dm = new DescenderMob(spawnStep, speed, 1, false, 0);
     this.scene.add(dm.root);
     this.descenders.push(dm);
+    return true;
   }
 
   private advanceTutorialStep(completedLabel: string): void {
@@ -2197,8 +2215,19 @@ export class GameEngine {
           this.p1.step = Math.max(0, this.p2.step - 5);
         }
       } else {
+        // In P1 Chaser tutorial, if P1 climbs close to the summit while still in Steps 0..3,
+        // auto-advance to final Step 4 so the player can cleanly catch P2 and finish!
+        if (this.p1.step >= this.stage.targetSteps - 10) {
+          t.stepIndex = 4;
+          const p2Hold = Math.min(this.stage.targetSteps - 2, this.p1.step + 3);
+          this.p2.step = Math.max(this.p2.step, p2Hold);
+          const n2 = this.stairs.getNode(this.p2.step);
+          if (n2) this.p2.character.placeImmediately(new THREE.Vector3(n2.x, n2.y, n2.z), n2.yaw);
+          this.showBanner('🔥 마지막 미션! 앞선 선두(P2)를 따라잡아 제압하세요!', 'success', 2.4);
+          return;
+        }
         // Keep P2 AI ahead of P1 during training Steps 0..3
-        const desiredP2 = Math.min(this.stage.targetSteps - 6, Math.max(this.p2.step, this.p1.step + 9));
+        const desiredP2 = Math.min(this.stage.targetSteps - 4, Math.max(this.p2.step, this.p1.step + 9));
         if (this.p2.step !== desiredP2) {
           this.p2.step = desiredP2;
           const n2 = this.stairs.getNode(desiredP2);
@@ -2206,14 +2235,27 @@ export class GameEngine {
         }
       }
 
-      // Respawn training descender if player missed it during combat steps
+      // Clear any training descender that dropped behind the player, and respawn cleanly ahead
       const needsDescender =
         (t.role === 'p2' && (t.stepIndex === 1 || t.stepIndex === 2)) ||
         (t.role === 'p1' && t.stepIndex === 3);
-      if (needsDescender && this.descenders.length === 0) {
-        this.spawnTrainingDescender(9, 0.52);
-        if (t.role === 'p2' && t.stepIndex === 2) {
-          this.spawnTrainingDescender(12, 0.52);
+      if (needsDescender) {
+        const hasTargetAhead = this.descenders.some((d) => d.stepFloat > pl.step + 1);
+        if (!hasTargetAhead) {
+          // Remove stale targets behind the player
+          for (let i = this.descenders.length - 1; i >= 0; i--) {
+            if (this.descenders[i].stepFloat <= pl.step + 1) {
+              this.scene.remove(this.descenders[i].root);
+              this.descenders.splice(i, 1);
+            }
+          }
+          const spawned = this.spawnTrainingDescender(8, 0.52);
+          if (!spawned) {
+            // Player is already near the summit; advance to final step instead of getting stuck
+            this.advanceTutorialStep('훈련 구간 통과! 마지막 실전 완주!');
+          } else if (t.role === 'p2' && t.stepIndex === 2) {
+            this.spawnTrainingDescender(11, 0.52);
+          }
         }
       }
 
