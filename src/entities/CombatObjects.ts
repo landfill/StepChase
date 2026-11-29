@@ -9,18 +9,31 @@ function getIceTex(): THREE.CanvasTexture {
 }
 
 /**
- * Stylized 3D Ranged Projectile (Glowing Energy Arrow for piercing, Runic Sling Orb for sling).
+ * Distinct 3D Ranged Projectiles:
+ * - 'sling': Chunky tumbling rough stone lobbed in a high parabolic arc (short-mid range, tight hit radius)
+ * - 'piercing': Long sleek cyan-white energy arrow with 3 fletching fins & shockwave cone (straight fast line, mid range)
  */
 export class ProjectileEntity {
   readonly mesh = new THREE.Group();
   readonly owner: PlayerRole;
   readonly type: WeaponType;
   readonly damage: number;
-  readonly speed: number;
+  readonly speed: number; // steps per second
   readonly radius: number;
+  readonly startStep: number;
+  readonly maxRangeSteps: number;
+  readonly maxTurnsAllowed: number;
   readonly hitIds = new Set<object>();
   stepFloat: number;
-  life = 2.6;
+  traveledSteps = 0;
+  turnsCrossed = 0;
+  lastCheckedIndex: number;
+  missedOffPath = false;
+  private missDriftDir: -1 | 1 = 1;
+  private missDriftOffset = 0;
+  life = 1.6;
+
+  private innerVisual = new THREE.Group();
 
   constructor(
     owner: PlayerRole,
@@ -28,66 +41,149 @@ export class ProjectileEntity {
     startStep: number,
     damage: number,
     speed: number,
-    scale: number
+    scale: number,
+    maxRangeSteps: number
   ) {
     this.owner = owner;
     this.type = type;
+    this.startStep = startStep;
     this.stepFloat = startStep;
+    this.lastCheckedIndex = Math.floor(startStep);
     this.damage = damage;
     this.speed = speed;
-    this.radius = (type === 'piercing' ? 1.55 : 1.05) * scale;
+    this.maxRangeSteps = maxRangeSteps;
+    // Tighter hit radius so player must time shots accurately
+    this.radius = (type === 'piercing' ? 0.88 : 0.62) * Math.min(1.25, scale);
+    // Sling misses after stairs bend sharply twice; Piercing shoots straight & misses if path zigzags > 2 times
+    this.maxTurnsAllowed = type === 'piercing' ? 2 : 1;
+    this.mesh.add(this.innerVisual);
 
     if (type === 'piercing') {
-      const cyanMat = new THREE.MeshStandardMaterial({
-        color: '#7dd3fc',
-        emissive: '#0ea5e9',
-        emissiveIntensity: 1.5,
+      // Long, sharp, luminous cyan-white sky arrow (zero sphere/rock resemblance!)
+      const tipMat = new THREE.MeshStandardMaterial({
+        color: '#f0f9ff',
+        emissive: '#38bdf8',
+        emissiveIntensity: 1.85,
+        roughness: 0.1,
+        metalness: 0.3,
+      });
+      const shaftMat = new THREE.MeshStandardMaterial({
+        color: '#38bdf8',
+        emissive: '#0284c7',
+        emissiveIntensity: 1.4,
         roughness: 0.15,
       });
-      // Sleek sculpted energy arrow matching Ranger's sky bow!
-      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.18 * scale, 0.55 * scale, 8), cyanMat);
-      tip.rotation.x = -Math.PI / 2;
-      tip.position.z = -0.42 * scale;
-      this.mesh.add(tip);
-
-      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.05 * scale, 0.04 * scale, 1.05 * scale, 8), cyanMat);
-      shaft.rotation.x = Math.PI / 2;
-      shaft.position.z = 0.2 * scale;
-      this.mesh.add(shaft);
-
-      // Shockwave ring aura around piercing arrow
-      const ring = new THREE.Mesh(
-        new THREE.TorusGeometry(0.42 * scale, 0.05 * scale, 8, 22),
-        new THREE.MeshBasicMaterial({ color: '#e0f2fe', transparent: true, opacity: 0.85 })
-      );
-      this.mesh.add(ring);
-    } else {
-      const orbMat = new THREE.MeshStandardMaterial({
-        color: '#fde047',
-        emissive: '#f59e0b',
-        emissiveIntensity: 1.35,
-        roughness: 0.2,
+      const fletchMat = new THREE.MeshBasicMaterial({
+        color: '#bae6fd',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.9,
       });
-      const core = new THREE.Mesh(new THREE.SphereGeometry(0.24 * scale, 14, 12), orbMat);
-      this.mesh.add(core);
 
-      const trailRing = new THREE.Mesh(
-        new THREE.TorusGeometry(0.32 * scale, 0.035 * scale, 6, 18),
-        new THREE.MeshBasicMaterial({ color: '#fef08a', transparent: true, opacity: 0.7 })
+      // Razor arrowhead pointing forward (-Z)
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.14 * scale, 0.56 * scale, 4), tipMat);
+      tip.rotation.x = -Math.PI / 2;
+      tip.position.z = -1.05 * scale;
+      this.innerVisual.add(tip);
+
+      // Long slender glowing arrow shaft (2.1m silhouette)
+      const shaft = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.035 * scale, 0.028 * scale, 1.85 * scale, 8),
+        shaftMat
       );
-      trailRing.rotation.x = Math.PI / 2;
-      this.mesh.add(trailRing);
+      shaft.rotation.x = Math.PI / 2;
+      shaft.position.z = 0.05 * scale;
+      this.innerVisual.add(shaft);
+
+      // 3 distinct glowing feather fletching vanes at tail (+Z)
+      const finGeo = new THREE.PlaneGeometry(0.2 * scale, 0.44 * scale);
+      for (let i = 0; i < 3; i++) {
+        const fin = new THREE.Mesh(finGeo, fletchMat);
+        const ang = (i / 3) * Math.PI * 2;
+        fin.position.set(
+          Math.cos(ang) * 0.09 * scale,
+          Math.sin(ang) * 0.09 * scale,
+          0.82 * scale
+        );
+        fin.rotation.y = Math.PI / 2;
+        fin.rotation.x = ang;
+        this.innerVisual.add(fin);
+      }
+
+      // Translucent aerodynamic piercing cone wake
+      const wake = new THREE.Mesh(
+        new THREE.ConeGeometry(0.32 * scale, 0.9 * scale, 12, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: '#7dd3fc',
+          transparent: true,
+          opacity: 0.28,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      wake.rotation.x = -Math.PI / 2;
+      wake.position.z = -0.32 * scale;
+      this.innerVisual.add(wake);
+    } else {
+      // Authentic rugged stone projectile for Sling (earthy carved rock + leather/ember streak, NO halo ring!)
+      const rockGeo = createStylizedBoulderGeometry(0.29 * scale, Math.random() * 12);
+      const rockMat = new THREE.MeshStandardMaterial({
+        color: '#8f8475',
+        emissive: '#78350f',
+        emissiveIntensity: 0.25,
+        roughness: 0.9,
+        metalness: 0.05,
+      });
+      const rock = new THREE.Mesh(rockGeo, rockMat);
+      rock.castShadow = true;
+      this.innerVisual.add(rock);
+
+      // Warm amber sling-whip trail pebble chips
+      const sparkMat = new THREE.MeshBasicMaterial({
+        color: '#fdba74',
+        transparent: true,
+        opacity: 0.85,
+      });
+      for (let i = 0; i < 2; i++) {
+        const chip = new THREE.Mesh(new THREE.SphereGeometry(0.075 * scale, 6, 5), sparkMat);
+        chip.position.set((i === 0 ? 1 : -1) * 0.14 * scale, -0.05 * scale, (0.34 + i * 0.2) * scale);
+        this.innerVisual.add(chip);
+      }
     }
   }
 
+  markMissed(driftDir: -1 | 1): void {
+    if (this.missedOffPath) return;
+    this.missedOffPath = true;
+    this.missDriftDir = driftDir;
+    // Short remaining flight while veering harmlessly off into the sky
+    this.life = Math.min(this.life, 0.35);
+  }
+
   updateVisual(dt: number, pos: THREE.Vector3, yaw: number): void {
-    this.mesh.position.set(pos.x, pos.y + 1.15, pos.z);
-    this.mesh.rotation.y = -yaw;
+    const progress = Math.min(1, this.traveledSteps / Math.max(1, this.maxRangeSteps));
+
+    if (this.missedOffPath) {
+      this.missDriftOffset += dt * 7.5;
+    }
+
+    const lateralX = Math.cos(yaw) * this.missDriftDir * this.missDriftOffset;
+    const lateralZ = Math.sin(yaw) * this.missDriftDir * this.missDriftOffset;
+
     if (this.type === 'sling') {
-      this.mesh.rotation.z += dt * 12;
-      this.mesh.rotation.x += dt * 8;
+      // Distinct high lobbed parabolic rock arc that drops at max range!
+      const arcY = Math.sin(progress * Math.PI) * 2.25 - Math.pow(progress, 3) * 0.65;
+      this.mesh.position.set(pos.x + lateralX, pos.y + 0.95 + arcY, pos.z + lateralZ);
+      this.mesh.rotation.y = -yaw;
+      // Fast heavy stone tumbling spin
+      this.innerVisual.rotation.x -= dt * 16;
+      this.innerVisual.rotation.z += dt * 9;
     } else {
-      this.mesh.rotation.z += dt * 14;
+      // Razor-straight, flat high-velocity sky arrow trajectory!
+      this.mesh.position.set(pos.x + lateralX, pos.y + 1.28, pos.z + lateralZ);
+      this.mesh.rotation.y = -yaw;
+      // Slight spiral spin along arrow axis (-Z)
+      this.innerVisual.rotation.z += dt * 15;
     }
   }
 }
@@ -122,7 +218,6 @@ export class RollingBoulderEntity {
     rock.castShadow = true;
     this.mesh.add(rock);
 
-    // Subtle glowing volcanic band around rolling boulder
     const band = new THREE.Mesh(
       new THREE.TorusGeometry(0.64, 0.055, 8, 22),
       new THREE.MeshBasicMaterial({ color: '#fb923c', transparent: true, opacity: 0.75 })
@@ -251,7 +346,6 @@ export class ItemPickupEntity {
     this.innerIcon.position.y = 0.86;
     this.mesh.add(this.innerIcon);
 
-    // Translucent crystal bubble casing around item
     this.bubble = new THREE.Mesh(
       new THREE.SphereGeometry(0.4, 16, 14),
       new THREE.MeshStandardMaterial({

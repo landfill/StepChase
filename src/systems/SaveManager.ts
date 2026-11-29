@@ -164,10 +164,12 @@ export class SaveManager {
     return {
       slingDamage: dmgLv,
       piercingDamage: piercingDamages[dmgLv - 1],
-      projectileSpeed: 28 * (1 + (rateLv - 1) * 0.14),
-      projectileScale: 1 + (rateLv - 1) * 0.13,
-      slingCooldown: 0.48 / rateMult,
-      piercingCooldown: 2.8 / rateMult,
+      slingRange: 8.5 + (rateLv - 1) * 0.75, // 8.5 ~ 11.5 steps (short-mid lobbed rock)
+      piercingRange: 13.5 + (rateLv - 1) * 0.9, // 13.5 ~ 17.1 steps (mid-long straight arrow)
+      projectileSpeed: 16.5 * (1 + (rateLv - 1) * 0.12),
+      projectileScale: 1 + (rateLv - 1) * 0.08,
+      slingCooldown: 0.56 / rateMult,
+      piercingCooldown: 3.0 / rateMult,
       boulderKnockback: knockbacks[sabPowLv - 1],
       iceSlowFactor: slowFactors[sabPowLv - 1],
       iceDuration: iceDurations[sabPowLv - 1],

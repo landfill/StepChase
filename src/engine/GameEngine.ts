@@ -563,10 +563,12 @@ export class GameEngine {
       aliveIds.add(st.id);
       let proj = this.guestProjectiles.get(st.id);
       if (!proj) {
-        proj = new ProjectileEntity('p2', st.weaponType ?? 'sling', st.step, 1, 28, 1);
+        const wType = st.weaponType ?? 'sling';
+        proj = new ProjectileEntity('p2', wType, st.step, 1, wType === 'piercing' ? 24 : 16, 1, wType === 'piercing' ? 14 : 9);
         this.scene.add(proj.mesh);
         this.guestProjectiles.set(st.id, proj);
       }
+      proj.traveledSteps = Math.max(proj.traveledSteps, st.step - proj.startStep);
       proj.stepFloat = st.step;
     }
     for (const [id, proj] of this.guestProjectiles) {
@@ -1076,7 +1078,9 @@ export class GameEngine {
     if (!isPiercing && player.slingCd > 0) return;
 
     const dmg = isPiercing ? this.stats.piercingDamage : this.stats.slingDamage;
-    const speed = isPiercing ? this.stats.projectileSpeed * 1.15 : this.stats.projectileSpeed;
+    // Piercing arrow flies fast & straight; Sling stone lobs noticeably slower in a heavy arc
+    const speed = isPiercing ? this.stats.projectileSpeed * 1.45 : this.stats.projectileSpeed;
+    const maxRange = isPiercing ? this.stats.piercingRange : this.stats.slingRange;
     const scale = this.stats.projectileScale;
 
     if (isPiercing) {
@@ -1085,12 +1089,30 @@ export class GameEngine {
       player.slingCd = this.stats.slingCooldown;
     }
 
-    const proj = new ProjectileEntity(player.role, player.weapon, player.step + 0.5, dmg, speed, scale);
+    const proj = new ProjectileEntity(
+      player.role,
+      player.weapon,
+      player.step + 0.45,
+      dmg,
+      speed,
+      scale,
+      maxRange
+    );
     this.scene.add(proj.mesh);
     this.projectiles.push(proj);
     player.character.triggerAttack();
 
-    if (!player.isAI) {
+    // Distinct muzzle flash particles (cyan energy flash for arrow vs earthy dust puff for sling)
+    this.particles?.spawnBurst(
+      player.character.worldPos.clone().add(new THREE.Vector3(0, 1.25, 0)),
+      isPiercing ? '#38bdf8' : '#d6b48c',
+      isPiercing ? 10 : 5,
+      isPiercing ? 4.4 : 2.2,
+      isPiercing ? 0.65 : 0.45,
+      isPiercing ? 1.5 : 6.0
+    );
+
+    if (this.isLocalFeedbackPlayer(player)) {
       this.sound.playShoot(isPiercing);
       this.addCameraShake(player.role, isPiercing ? 0.2 : 0.08);
     }
@@ -1529,57 +1551,91 @@ export class GameEngine {
       }
     }
 
-    // 4. Update Ranged Projectiles
+    // 4. Update Ranged Projectiles (with finite range & line-of-sight turn deviation misses!)
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const proj = this.projectiles[i];
       proj.life -= dt;
-      proj.stepFloat += proj.speed * dt;
-      const sampled = this.stairs.samplePath(proj.stepFloat, this.tmpPos);
-      proj.updateVisual(dt, this.tmpPos, sampled.yaw);
+      const stepDelta = proj.speed * dt;
+      proj.stepFloat += stepDelta;
+      proj.traveledSteps += stepDelta;
 
-      let consumed = false;
-      for (let j = this.descenders.length - 1; j >= 0; j--) {
-        const dm = this.descenders[j];
-        if (proj.hitIds.has(dm)) continue;
-        if (Math.abs(proj.stepFloat - dm.stepFloat) <= proj.radius) {
-          proj.hitIds.add(dm);
-          const isPiercing = proj.type === 'piercing';
-          const res = dm.takeDamage(proj.damage, isPiercing);
-          if (isPiercing) {
-            dm.stepFloat = Math.min(this.stage.targetSteps, dm.stepFloat + 2.2);
-          }
-
-          this.sound.playMobHit(res.killed);
-          this.particles?.spawnBurst(
-            this.tmpPos.clone().add(new THREE.Vector3(0, 1.1, 0)),
-            res.brokeShield ? '#38bdf8' : res.killed ? '#facc15' : '#fb7185',
-            res.killed ? 18 : 9,
-            res.killed ? 6.0 : 3.8,
-            res.killed ? 1.0 : 0.7
-          );
-
-          if (res.brokeShield) {
-            this.showBanner('보스 방어막 파괴!', 'success', 1.8);
-          }
-          if (res.killed) {
-            this.kills += 1;
-            this.scene.remove(dm.root);
-            this.descenders.splice(j, 1);
-            this.onTutorialKill(proj.owner);
-            if (dm.isBoss) {
-              this.showBanner('천공 수호자 격파! (+대량 보너스)', 'success', 2.4);
-              this.kills += 4;
-            }
-          }
-
-          if (!isPiercing) {
-            consumed = true;
-            break;
+      // Count stair turns crossed — projectiles cannot magically home around endless zigzags!
+      const curIdx = Math.floor(proj.stepFloat);
+      while (proj.lastCheckedIndex < curIdx) {
+        proj.lastCheckedIndex += 1;
+        const crossed = this.stairs.getNode(proj.lastCheckedIndex);
+        if (crossed?.requiresTurn) {
+          proj.turnsCrossed += 1;
+          if (!proj.missedOffPath && proj.turnsCrossed > proj.maxTurnsAllowed) {
+            proj.markMissed(crossed.turnDir === 1 ? -1 : 1);
           }
         }
       }
 
-      if (consumed || proj.life <= 0 || proj.stepFloat > this.stage.targetSteps + 6) {
+      const sampled = this.stairs.samplePath(proj.stepFloat, this.tmpPos);
+      proj.updateVisual(dt, this.tmpPos, sampled.yaw);
+
+      let consumed = false;
+      if (!proj.missedOffPath) {
+        for (let j = this.descenders.length - 1; j >= 0; j--) {
+          const dm = this.descenders[j];
+          if (proj.hitIds.has(dm)) continue;
+          // Lobbed sling stone arches overhead in early mid-flight if mob is right under apex
+          const progress = proj.traveledSteps / Math.max(1, proj.maxRangeSteps);
+          const inApexFlyover = proj.type === 'sling' && progress > 0.22 && progress < 0.45 && dm.stepFloat - proj.startStep < 3.0;
+          if (!inApexFlyover && Math.abs(proj.stepFloat - dm.stepFloat) <= proj.radius) {
+            proj.hitIds.add(dm);
+            const isPiercing = proj.type === 'piercing';
+            const res = dm.takeDamage(proj.damage, isPiercing);
+            if (isPiercing) {
+              dm.stepFloat = Math.min(this.stage.targetSteps, dm.stepFloat + 2.2);
+            }
+
+            this.sound.playMobHit(res.killed);
+            this.particles?.spawnBurst(
+              this.tmpPos.clone().add(new THREE.Vector3(0, 1.1, 0)),
+              res.brokeShield ? '#38bdf8' : res.killed ? '#facc15' : '#fb7185',
+              res.killed ? 18 : 9,
+              res.killed ? 6.0 : 3.8,
+              res.killed ? 1.0 : 0.7
+            );
+
+            if (res.brokeShield) {
+              this.showBanner('보스 방어막 파괴!', 'success', 1.8);
+            }
+            if (res.killed) {
+              this.kills += 1;
+              this.scene.remove(dm.root);
+              this.descenders.splice(j, 1);
+              this.onTutorialKill(proj.owner);
+              if (dm.isBoss) {
+                this.showBanner('천공 수호자 격파! (+대량 보너스)', 'success', 2.4);
+                this.kills += 4;
+              }
+            }
+
+            if (!isPiercing) {
+              consumed = true;
+              break;
+            }
+          }
+        }
+      }
+
+      const outOfRange = proj.traveledSteps >= proj.maxRangeSteps;
+      if (outOfRange && !consumed && !proj.missedOffPath) {
+        // Show crisp stone-drop dust or arrow fade burst at max range so player feels true weapon range
+        this.particles?.spawnBurst(
+          proj.mesh.position.clone(),
+          proj.type === 'piercing' ? '#7dd3fc' : '#a8a29e',
+          5,
+          2.2,
+          0.45,
+          proj.type === 'piercing' ? 1.0 : 8.0
+        );
+      }
+
+      if (consumed || outOfRange || proj.life <= 0 || proj.stepFloat > this.stage.targetSteps + 4) {
         this.scene.remove(proj.mesh);
         this.projectiles.splice(i, 1);
       }
@@ -2205,11 +2261,11 @@ export class GameEngine {
       // Leader (P2) tutorial step setups
       if (t.stepIndex === 1) {
         pl.weapon = 'sling';
-        this.spawnTrainingDescender(9, 0.55);
+        this.spawnTrainingDescender(7, 0.55);
       } else if (t.stepIndex === 2) {
         pl.weapon = 'sling';
-        this.spawnTrainingDescender(9, 0.52);
-        this.spawnTrainingDescender(12, 0.52);
+        this.spawnTrainingDescender(7, 0.52);
+        this.spawnTrainingDescender(10, 0.52);
       } else if (t.stepIndex === 3) {
         // Give Boulder (& Ice Trap if 2+ slots) and bring chaser close for dramatic impact
         pl.items[0] = 'boulder';
@@ -2374,12 +2430,12 @@ export class GameEngine {
               this.descenders.splice(i, 1);
             }
           }
-          const spawned = this.spawnTrainingDescender(8, 0.52);
+          const spawned = this.spawnTrainingDescender(7, 0.52);
           if (!spawned) {
             // Player is already near the summit; advance to final step instead of getting stuck
             this.advanceTutorialStep('훈련 구간 통과! 마지막 실전 완주!');
           } else if (t.role === 'p2' && t.stepIndex === 2) {
-            this.spawnTrainingDescender(11, 0.52);
+            this.spawnTrainingDescender(10, 0.52);
           }
         }
       }

@@ -207,6 +207,8 @@ export interface SaveData {
 export interface ComputedStats {
   slingDamage: number;
   piercingDamage: number;
+  slingRange: number;
+  piercingRange: number;
   projectileSpeed: number;
   projectileScale: number;
   slingCooldown: number;
