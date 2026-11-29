@@ -142,7 +142,7 @@ ui = new UIManager(uiRoot, STAGES, saveManager, {
   onResetSave: () => {
     saveManager.resetProgress();
     soundManager.setMuted(false);
-    ui.showMenu(1);
+    ui.showMenu(0);
     engine.startShowcase(STAGES[0]);
   },
   onCreateOnlineRoom: (hostName, stageId, hostRole) => {
@@ -170,11 +170,16 @@ engine = new GameEngine(canvas, soundManager, {
     }
     saveManager.addCurrency(summary.goldEarned, summary.stonesEarned);
     if (summary.won && summary.mode !== 'versus_2p' && summary.mode !== 'online_p2p') {
-      summary.newlyUnlockedStage = saveManager.recordStageClear(
-        summary.stageId,
-        summary.elapsedSec,
-        STAGES.length
-      );
+      if (summary.stageId === 0) {
+        saveManager.recordTutorialClear(summary.mode === 'campaign_p1' ? 'p1' : 'p2');
+      } else {
+        const maxStageId = Math.max(...STAGES.map((st) => st.id));
+        summary.newlyUnlockedStage = saveManager.recordStageClear(
+          summary.stageId,
+          summary.elapsedSec,
+          maxStageId
+        );
+      }
     }
     ui.showResult(summary);
   },

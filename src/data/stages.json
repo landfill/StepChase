@@ -1,5 +1,67 @@
 [
   {
+    "id": 0,
+    "isTutorial": true,
+    "name": "기본 조작 & 아이템 훈련장",
+    "subtitle": "모드별 맞춤 인터랙티브 튜토리얼 — 등반 · 원거리 요격 · 무기 전환 · 방해 아이템 실전 연습",
+    "phaseTag": "STAGE 0 · TRAINING",
+    "tutorialHint": "선두 도전과 추격자 도전 각각의 전용 5단계 미션을 따라 조작·요격·방해 아이템 사용법을 안전하게 익혀보세요!",
+    "recommendedRole": "p2",
+    "targetSteps": 42,
+    "p1StartStep": 3,
+    "p2StartStep": 14,
+    "chaserStartStep": -6,
+    "stumblePenalty": 0.25,
+    "aiBaseSpeed": 1.35,
+    "aiMistakeChance": 0.08,
+    "itemsEnabled": true,
+    "itemSpawnIntervalSteps": 9,
+    "availableItems": ["boulder", "ice_trap", "smoke_bomb"],
+    "chaser": {
+      "count": 1,
+      "baseSpeed": 1.25,
+      "enrageTriggerProgress": null,
+      "enrageDuration": 0,
+      "enrageSpeedMultiplier": 1
+    },
+    "descender": {
+      "enabled": true,
+      "spawnInterval": 999,
+      "waveSize": 1,
+      "maxActive": 3,
+      "baseHp": 1,
+      "baseSpeed": 0.85,
+      "hasBoss": false
+    },
+    "terrain": {
+      "curveStrength": 0.02,
+      "turnChance": 0.38,
+      "maxStraightRun": 4,
+      "narrowChance": 0,
+      "wobbleChance": 0,
+      "pillarInterval": 7,
+      "archInterval": 16
+    },
+    "theme": {
+      "skyTop": "#0f6292",
+      "skyMid": "#4fb4e8",
+      "skyHorizon": "#fef0c7",
+      "fogColor": "#e3f2fd",
+      "fogDensity": 0.0072,
+      "sunColor": "#fff7d6",
+      "ambientColor": "#a8daf5",
+      "cloudTint": "#ffffff",
+      "stoneTint": "#d2ccbe",
+      "accentColor": "#facc15"
+    },
+    "rewards": {
+      "baseGold": 100,
+      "baseStone": 2,
+      "perKillGold": 15,
+      "parTimeSec": 60
+    }
+  },
+  {
     "id": 1,
     "name": "운해의 첫걸음",
     "subtitle": "기본 학습 — 오르기·방향 전환과 하단 추격자 거리감 익히기",

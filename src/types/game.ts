@@ -143,6 +143,7 @@ export interface StageRewards {
 
 export interface StageConfig {
   id: number;
+  isTutorial?: boolean;
   name: string;
   subtitle: string;
   phaseTag: string;
@@ -192,6 +193,10 @@ export interface SaveData {
   stones: number;
   unlockedStage: number;
   clearedStages: number[];
+  clearedTutorials: {
+    p2: boolean;
+    p1: boolean;
+  };
   bestTimes: Record<number, number>;
   upgrades: Record<UpgradeId, number>;
   muted: boolean;
@@ -260,6 +265,20 @@ export interface MatchSummary {
   newlyUnlockedStage: number | null;
 }
 
+export type TutorialHighlightTarget = 'step' | 'fire' | 'weapon' | 'item' | 'none';
+
+export interface TutorialHudState {
+  role: PlayerRole;
+  stepIndex: number; // 0..totalSteps-1
+  totalSteps: number;
+  title: string;
+  instruction: string;
+  keyHint: string;
+  progressText: string;
+  highlight: TutorialHighlightTarget;
+  justCompletedBanner: string | null;
+}
+
 export interface HudSnapshot {
   stage: StageConfig;
   mode: GameMode;
@@ -299,6 +318,7 @@ export interface HudSnapshot {
   nextTurnHintP1: 'straight' | 'turn';
   nextTurnHintP2: 'straight' | 'turn';
   activeBoss: { name: string; hp: number; maxHp: number; shield: number; maxShield: number; charging: boolean } | null;
+  tutorial?: TutorialHudState | null;
   onlineInfo?: {
     localRole: PlayerRole;
     opponentName: string;

@@ -63,7 +63,7 @@ export class UIManager {
 
   private screen: 'menu' | 'playing' | 'result' = 'menu';
   private shopOpen = false;
-  private selectedStageId = 1;
+  private selectedStageId = 0;
   private selectedMode: GameMode = 'campaign_p2';
   private lastHud: HudSnapshot | null = null;
   private lastSummary: MatchSummary | null = null;
@@ -87,6 +87,8 @@ export class UIManager {
     this.stages = stages;
     this.save = save;
     this.actions = actions;
+    // Start on Stage 0 tutorial if the player hasn't completed the P2 tutorial yet
+    this.selectedStageId = this.save.getData().clearedTutorials.p2 ? 1 : 0;
     this.installDelegatedEvents();
     this.render();
   }
@@ -298,11 +300,34 @@ export class UIManager {
 
   private renderMenu(): string {
     const data = this.save.getData();
-    const stage = this.getSelectedStage();
+    const isCampaign = this.selectedMode === 'campaign_p2' || this.selectedMode === 'campaign_p1';
+    const isChaserMode = this.selectedMode === 'campaign_p1';
     const freeStagePick = this.selectedMode === 'versus_2p' || this.selectedMode === 'online_p2p';
 
-    const stageCards = this.stages
+    const visibleStages = this.stages.filter((s) => (s.isTutorial ? isCampaign : true));
+    if (!visibleStages.some((s) => s.id === this.selectedStageId)) {
+      this.selectedStageId = visibleStages[0]?.id ?? 1;
+    }
+    const stage = this.getSelectedStage();
+
+    const stageCards = visibleStages
       .map((s) => {
+        if (s.isTutorial) {
+          const roleCleared = isChaserMode ? data.clearedTutorials.p1 : data.clearedTutorials.p2;
+          const selected = s.id === this.selectedStageId;
+          const tutTitle = isChaserMode ? '추격자 헌터 훈련장' : '선두 레인저 훈련장';
+          return `
+            <button class="stage-card tutorial-card ${selected ? 'selected' : ''}" data-stage-id="${s.id}">
+              <div class="stage-num">🎓 STAGE 0 · TUTORIAL</div>
+              <div class="stage-name">${tutTitle}</div>
+              <div class="stage-tags">
+                ${roleCleared ? `<span class="mini-tag clear">훈련 완료 ✅</span>` : `<span class="mini-tag tut-rec">입문 추천</span>`}
+                <span class="mini-tag">조작·요격·아이템</span>
+              </div>
+            </button>
+          `;
+        }
+
         const locked = !freeStagePick && s.id > data.unlockedStage;
         const cleared = data.clearedStages.includes(s.id);
         const best = data.bestTimes[s.id];
@@ -334,16 +359,45 @@ export class UIManager {
           <div><strong>전투·전술:</strong> <kbd>F</kbd> / <kbd>E</kbd> / <kbd>좌클릭</kbd> 원거리 요격 · <kbd>Q</kbd> 무기 전환 · <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> / <kbd>R</kbd> / <kbd>우클릭</kbd> 방해 아이템</div>
         `;
 
+    const isTutorialSelected = Boolean(stage.isTutorial && isCampaign);
+    const briefingTitle = isTutorialSelected
+      ? isChaserMode
+        ? '추격자(P1) 헌터 훈련장'
+        : '선두(P2) 레인저 훈련장'
+      : stage.name;
+    const briefingSub = isTutorialSelected
+      ? isChaserMode
+        ? '추격자 전용 5단계 실전 튜토리얼 — 하단 몹을 방해 아이템으로 저지하고 선두(P2)를 따라잡는 법을 익힙니다.'
+        : '선두 전용 5단계 실전 튜토리얼 — 기본 등반, 원거리 돌팔매/관통 화살 요격, 방해 아이템 견제를 익힙니다.'
+      : stage.subtitle;
+    const curriculumHtml = isTutorialSelected
+      ? isChaserMode
+        ? `
+          <div class="curriculum-list">
+            <div><strong>🎓 추격자(P1) 5단계 훈련 커리큘럼</strong></div>
+            <div>1. 고속 등반 & 방향 전환 리듬 · 2. 굴러가는 바위로 하단 몹 넉백</div>
+            <div>3. 빙판 함정 설치 둔화 · 4. 무기 전환 & 전방 몹 요격 · 5. 선두(P2) 제압 완주</div>
+          </div>
+        `
+        : `
+          <div class="curriculum-list">
+            <div><strong>🎓 선두(P2) 5단계 훈련 커리큘럼</strong></div>
+            <div>1. 기본 오르기 & 방향 전환 · 2. 돌팔매 원거리 요격</div>
+            <div>3. 관통 화살 전환·일렬 요격 · 4. 바위/함정으로 추격자 견제 · 5. 정상 등정 완주</div>
+          </div>
+        `
+      : `<div class="hint-box">💡 ${stage.tutorialHint}</div>`;
+
     const rightPanelContent =
       this.selectedMode === 'online_p2p'
         ? this.renderOnlineLobbyPanel(stage)
         : `
           <div class="briefing-header">
-            <span class="phase-badge">${stage.phaseTag}</span>
+            <span class="phase-badge">${isTutorialSelected ? (isChaserMode ? 'STAGE 0 · P1 TUTORIAL' : 'STAGE 0 · P2 TUTORIAL') : stage.phaseTag}</span>
             <span style="font-size:12px; color:#fde047; font-weight:700;">보상 🪙${stage.rewards.baseGold}+ · 💎${stage.rewards.baseStone}+</span>
           </div>
-          <div class="briefing-title">${stage.name}</div>
-          <div class="briefing-sub">${stage.subtitle}</div>
+          <div class="briefing-title">${briefingTitle}</div>
+          <div class="briefing-sub">${briefingSub}</div>
 
           <div class="briefing-stats">
             <div class="stat-chip">
@@ -356,15 +410,15 @@ export class UIManager {
             </div>
             <div class="stat-chip">
               <span>상단 하강 몹</span>
-              <strong>${stage.descender.hasBoss ? '보스 + 웨이브' : stage.descender.enabled ? `HP ${stage.descender.baseHp} · ${stage.descender.waveSize}연속` : '없음'}</strong>
+              <strong>${isTutorialSelected ? '훈련 표적 스폰' : stage.descender.hasBoss ? '보스 + 웨이브' : stage.descender.enabled ? `HP ${stage.descender.baseHp} · ${stage.descender.waveSize}연속` : '없음'}</strong>
             </div>
           </div>
 
-          <div class="hint-box">💡 ${stage.tutorialHint}</div>
+          ${curriculumHtml}
           <div class="controls-legend">${controlsHtml}</div>
 
           <button class="cta-start" data-action="start-match">
-            ▶ STAGE ${stage.id} 출격하기
+            ${isTutorialSelected ? `🎓 ${isChaserMode ? '추격자' : '선두'} 튜토리얼 시작하기` : `▶ STAGE ${stage.id} 출격하기`}
           </button>
         `;
 
@@ -478,9 +532,34 @@ export class UIManager {
       `
       : '';
 
-    const bannerHtml = h.bannerText
-      ? `<div class="banner-toast ${h.bannerTone}">${escapeHtml(h.bannerText)}</div>`
+    const tut = h.tutorial ?? null;
+    const tutorialCardHtml = tut
+      ? `
+        <div class="tutorial-hud-card">
+          <div class="tutorial-hud-top">
+            <span class="tutorial-step-badge">🎓 ${tut.role === 'p2' ? '선두(P2)' : '추격자(P1)'} 튜토리얼 · STEP ${tut.stepIndex + 1} / ${tut.totalSteps}</span>
+            <span class="tutorial-progress-pill">${escapeHtml(tut.progressText)}</span>
+          </div>
+          <div class="tutorial-pips">
+            ${Array.from({ length: tut.totalSteps }, (_, idx) => {
+              const cls = idx < tut.stepIndex ? 'done' : idx === tut.stepIndex ? 'current' : '';
+              return `<div class="tutorial-pip ${cls}"></div>`;
+            }).join('')}
+          </div>
+          <div class="tutorial-hud-title">${escapeHtml(tut.title)}</div>
+          <div class="tutorial-hud-desc">${escapeHtml(tut.instruction)}</div>
+          <div class="tutorial-key-row">
+            <span>⌨️ ${escapeHtml(tut.keyHint)}</span>
+            ${tut.justCompletedBanner ? `<span class="tutorial-cleared-pill">${escapeHtml(tut.justCompletedBanner)}</span>` : ''}
+          </div>
+        </div>
+      `
       : '';
+
+    const bannerHtml =
+      h.bannerText && !tut
+        ? `<div class="banner-toast ${h.bannerTone}">${escapeHtml(h.bannerText)}</div>`
+        : '';
 
     const smokeOverlay = is2PSplit
       ? `
@@ -548,7 +627,7 @@ export class UIManager {
               <div class="slot-label">돌팔매</div>
               ${slingCd > 0.01 ? `<div class="cd-mask" style="transform:scaleY(${slingCd})"></div>` : ''}
             </button>
-            <button class="weapon-box ${userWeapon === 'piercing' ? 'active' : ''}" data-action="switch-weapon" title="무기 전환 (Q)">
+            <button class="weapon-box ${userWeapon === 'piercing' ? 'active' : ''} ${tut?.highlight === 'weapon' ? 'tutorial-focus' : ''}" data-action="switch-weapon" title="무기 전환 (Q)">
               <span class="slot-key">Q</span>
               <div class="slot-icon">⚡</div>
               <div class="slot-label">관통 화살</div>
@@ -557,8 +636,9 @@ export class UIManager {
             ${userItems
               .map((it, idx) => {
                 const m = itemMeta(it);
+                const focusItem = Boolean(it && tut?.highlight === 'item' && idx === 0);
                 return `
-                  <button class="item-slot ${it ? 'ready' : ''}" data-use-slot="${idx}">
+                  <button class="item-slot ${it ? 'ready' : ''} ${focusItem ? 'tutorial-focus' : ''}" data-use-slot="${idx}">
                     <span class="slot-key">${idx + 1}</span>
                     <div class="slot-icon">${m.icon}</div>
                     <div class="slot-label">${m.name}</div>
@@ -570,15 +650,15 @@ export class UIManager {
           </div>
 
           <div class="action-pad">
-            <button class="step-btn ${!userSmoked && nextHint === 'turn' ? 'hint-glow' : ''}" data-step-btn="turn">
+            <button class="step-btn ${!userSmoked && nextHint === 'turn' ? 'hint-glow' : ''} ${!userSmoked && nextHint === 'turn' && tut?.highlight === 'step' ? 'tutorial-focus' : ''}" data-step-btn="turn">
               <strong>↩ 방향 전환</strong>
               <span>A / ← / Shift</span>
             </button>
-            <button class="step-btn ${!userSmoked && nextHint === 'straight' ? 'hint-glow' : ''}" data-step-btn="straight">
+            <button class="step-btn ${!userSmoked && nextHint === 'straight' ? 'hint-glow' : ''} ${!userSmoked && nextHint === 'straight' && tut?.highlight === 'step' ? 'tutorial-focus' : ''}" data-step-btn="straight">
               <strong>⬆ 오르기</strong>
               <span>D / → / Space</span>
             </button>
-            <button class="step-btn fire-btn" data-action="fire-weapon">
+            <button class="step-btn fire-btn ${tut?.highlight === 'fire' ? 'tutorial-focus' : ''}" data-action="fire-weapon">
               <strong>🎯 요격</strong>
               <span>F / 클릭</span>
             </button>
@@ -624,6 +704,7 @@ export class UIManager {
           </div>
         </div>
 
+        ${tutorialCardHtml}
         ${bossHtml}
         ${bannerHtml}
 
@@ -840,6 +921,14 @@ export class UIManager {
       if (target.dataset.mode) {
         const mode = target.dataset.mode as GameMode;
         this.selectedMode = mode;
+        const data = this.save.getData();
+        if (mode === 'campaign_p2' && !data.clearedTutorials.p2) {
+          this.selectedStageId = 0;
+        } else if (mode === 'campaign_p1' && !data.clearedTutorials.p1) {
+          this.selectedStageId = 0;
+        } else if ((mode === 'online_p2p' || mode === 'versus_2p') && this.selectedStageId === 0) {
+          this.selectedStageId = 1;
+        }
         this.actions.onSelectMode(mode);
         this.render();
         return;
@@ -892,10 +981,12 @@ export class UIManager {
         case 'retry':
           this.actions.onStartMatch(this.selectedStageId, this.selectedMode);
           break;
-        case 'next-stage':
-          this.selectedStageId = Math.min(this.stages.length, this.selectedStageId + 1);
+        case 'next-stage': {
+          const maxId = Math.max(...this.stages.map((st) => st.id));
+          this.selectedStageId = Math.min(maxId, this.selectedStageId + 1);
           this.actions.onStartMatch(this.selectedStageId, this.selectedMode);
           break;
+        }
         case 'return-menu':
           this.actions.onReturnMenu();
           break;

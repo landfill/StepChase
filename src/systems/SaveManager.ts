@@ -11,6 +11,10 @@ export function createDefaultSave(): SaveData {
     stones: 3,
     unlockedStage: 1,
     clearedStages: [],
+    clearedTutorials: {
+      p2: false,
+      p1: false,
+    },
     bestTimes: {},
     upgrades: {
       weaponDamage: 1,
@@ -43,6 +47,10 @@ export class SaveManager {
         upgrades: {
           ...def.upgrades,
           ...(parsed.upgrades ?? {}),
+        },
+        clearedTutorials: {
+          ...def.clearedTutorials,
+          ...(parsed.clearedTutorials ?? {}),
         },
         bestTimes: {
           ...(parsed.bestTimes ?? {}),
@@ -77,7 +85,13 @@ export class SaveManager {
     this.save();
   }
 
+  recordTutorialClear(role: 'p1' | 'p2'): void {
+    this.data.clearedTutorials[role] = true;
+    this.save();
+  }
+
   recordStageClear(stageId: number, elapsedSec: number, totalStages: number): number | null {
+    if (stageId <= 0) return null;
     if (!this.data.clearedStages.includes(stageId)) {
       this.data.clearedStages.push(stageId);
     }
@@ -86,7 +100,8 @@ export class SaveManager {
       this.data.bestTimes[stageId] = Number(elapsedSec.toFixed(2));
     }
     let newlyUnlocked: number | null = null;
-    if (stageId >= this.data.unlockedStage && stageId < totalStages) {
+    const maxCampaignStageId = totalStages;
+    if (stageId >= this.data.unlockedStage && stageId < maxCampaignStageId) {
       this.data.unlockedStage = stageId + 1;
       newlyUnlocked = this.data.unlockedStage;
     }

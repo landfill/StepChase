@@ -11,6 +11,8 @@ import {
   PlayerRole,
   RemoteActionPayload,
   StageConfig,
+  TutorialHighlightTarget,
+  TutorialHudState,
   WeaponType,
 } from '../types/game';
 import { StairBuilder, MIN_STAIR_INDEX } from '../world/StairBuilder';
@@ -51,6 +53,18 @@ interface PlayerRuntime {
   aiMoveAccum: number;
   aiAttackCd: number;
   aiItemCd: number;
+}
+
+interface TutorialRuntime {
+  role: PlayerRole;
+  stepIndex: number; // 0..4
+  stepsClimbed: number;
+  turnsDone: number;
+  killsInStep: number;
+  switchedWeapon: boolean;
+  itemsUsedInStep: number;
+  justCompletedBanner: string | null;
+  justCompletedTimer: number;
 }
 
 export interface EngineCallbacks {
@@ -98,6 +112,9 @@ export class GameEngine {
   private guestTraps = new Map<number, IceTrapEntity>();
   private guestPickups = new Map<number, ItemPickupEntity>();
   private lastGuestSnapshot: NetStateSnapshot | null = null;
+
+  // Interactive per-mode tutorial runtime (Stage 0)
+  private tutorial: TutorialRuntime | null = null;
 
   // Match loop timers
   private rafId = 0;
@@ -236,13 +253,19 @@ export class GameEngine {
     this.p1 = this.createPlayerRuntime('p1', p1Char, stage.p1StartStep, p1IsAI, stats.itemSlots);
     this.p2 = this.createPlayerRuntime('p2', p2Char, stage.p2StartStep, p2IsAI, stats.itemSlots);
 
-    // Give starter sabotage item on Stage 3+ so tactical play starts immediately
-    if (stage.itemsEnabled && stage.availableItems.length > 0) {
-      this.p2.items[0] = stage.availableItems[0];
-      if (mode === 'versus_2p' || mode === 'campaign_p1') {
-        this.p1.items[0] = stage.availableItems[0];
+    const isInteractiveTutorial = Boolean(stage.isTutorial && (mode === 'campaign_p2' || mode === 'campaign_p1'));
+    if (isInteractiveTutorial) {
+      this.initTutorial(mode === 'campaign_p1' ? 'p1' : 'p2');
+    } else {
+      this.tutorial = null;
+      // Give starter sabotage item on Stage 3+ so tactical play starts immediately
+      if (stage.itemsEnabled && stage.availableItems.length > 0) {
+        this.p2.items[0] = stage.availableItems[0];
+        if (mode === 'versus_2p' || mode === 'campaign_p1') {
+          this.p1.items[0] = stage.availableItems[0];
+        }
+        this.spawnStageItemPickups(stage);
       }
-      this.spawnStageItemPickups(stage);
     }
 
     // Spawn bottom chaser mob(s)
@@ -255,7 +278,12 @@ export class GameEngine {
 
     // Initialize low-angle cameras behind characters
     this.snapCameras();
-    this.showBanner(`${stage.phaseTag} — ${stage.name}`, 'info', 3.0);
+    if (isInteractiveTutorial) {
+      const roleTitle = mode === 'campaign_p1' ? '추격자(P1) 헌터 훈련장' : '선두(P2) 레인저 훈련장';
+      this.showBanner(`🎓 ${roleTitle} — 상단 미션을 순서대로 체험해 보세요!`, 'info', 3.4);
+    } else {
+      this.showBanner(`${stage.phaseTag} — ${stage.name}`, 'info', 3.0);
+    }
     this.emitHud();
   }
 
@@ -893,6 +921,7 @@ export class GameEngine {
     if (!player || !player.alive || player.isAI) return;
     player.weapon = player.weapon === 'sling' ? 'piercing' : 'sling';
     this.sound.playPickup();
+    this.onTutorialWeaponSwitch(player);
     this.emitHud();
   }
 
@@ -1008,6 +1037,9 @@ export class GameEngine {
       }
     }
 
+    // Tutorial step tracking
+    this.onTutorialStep(player, action);
+
     // Check victory conditions immediately
     this.checkWinConditions();
   }
@@ -1105,6 +1137,8 @@ export class GameEngine {
       this.particles?.spawnSmokeCloud(pos);
       if (!player.isAI) this.showBanner('연막탄 살포! 하단 추격자 시야 차단!', 'info', 1.6);
     }
+
+    this.onTutorialItemUsed(player);
   }
 
   private getItemLabel(type: ItemType): string {
@@ -1413,8 +1447,13 @@ export class GameEngine {
         }
 
         if (this.p2.shieldHp <= 0) {
-          this.finishMatch('p1', '선두(P2)가 상단 하강 몹의 공격으로 탈락했습니다!');
-          return;
+          if (this.tutorial && this.tutorial.stepIndex < 4) {
+            this.p2.shieldHp = this.p2.maxShieldHp;
+            this.showBanner('훈련 보호막 작동! 방어력이 복구되었습니다. 다시 요격해 보세요!', 'warn', 2.2);
+          } else {
+            this.finishMatch('p1', '선두(P2)가 상단 하강 몹의 공격으로 탈락했습니다!');
+            return;
+          }
         } else {
           this.showBanner(`상단 몹 충돌! 넉백 (-${knock}칸) · 남은 방어력 ${this.p2.shieldHp}`, 'danger', 2.0);
         }
@@ -1464,6 +1503,7 @@ export class GameEngine {
             this.kills += 1;
             this.scene.remove(dm.root);
             this.descenders.splice(j, 1);
+            this.onTutorialKill(proj.owner);
             if (dm.isBoss) {
               this.showBanner('천공 수호자 격파! (+대량 보너스)', 'success', 2.4);
               this.kills += 4;
@@ -1549,7 +1589,8 @@ export class GameEngine {
     const primaryPlayer = this.getCameraTargetPlayer() ?? this.p2;
     this.sky.update(dt, primaryPlayer.character.worldPos);
 
-    // 7. Update Low-Angle 3rd-Person Cameras
+    // 7. Update Tutorial safety guards & Low-Angle 3rd-Person Cameras
+    this.updateTutorialSafety(dt);
     this.updateCameras(dt);
 
     // 8. Check Win / Lose conditions
@@ -1622,6 +1663,7 @@ export class GameEngine {
 
   private checkWinConditions(): void {
     if (!this.running || !this.stage || !this.p1 || !this.p2) return;
+    if (this.tutorial && this.tutorial.stepIndex < 4) return;
 
     // 1. P2 reaches Summit -> P2 Wins!
     if (this.p2.step >= this.stage.targetSteps) {
@@ -1920,6 +1962,7 @@ export class GameEngine {
             charging: boss.chargeTelegraph > 0 || boss.chargeBurst > 0,
           }
         : null,
+      tutorial: this.buildTutorialHud(),
       onlineInfo: this.onlineCtx
         ? {
             localRole: this.onlineCtx.localRole,
@@ -1960,8 +2003,340 @@ export class GameEngine {
     this.guestTraps.clear();
     this.guestPickups.clear();
     this.lastGuestSnapshot = null;
+    this.tutorial = null;
     this.bannerText = null;
     this.bannerTimer = 0;
+  }
+
+  // ==================== Interactive Per-Mode Tutorial (Stage 0) ====================
+
+  private initTutorial(role: PlayerRole): void {
+    this.tutorial = {
+      role,
+      stepIndex: 0,
+      stepsClimbed: 0,
+      turnsDone: 0,
+      killsInStep: 0,
+      switchedWeapon: false,
+      itemsUsedInStep: 0,
+      justCompletedBanner: null,
+      justCompletedTimer: 0,
+    };
+  }
+
+  private spawnTrainingDescender(offsetAbovePlayer: number, speed = 0.65): void {
+    if (!this.stage || !this.p1 || !this.p2 || !this.tutorial) return;
+    const pl = this.tutorial.role === 'p1' ? this.p1 : this.p2;
+    const spawnStep = Math.min(this.stage.targetSteps - 2, pl.step + offsetAbovePlayer);
+    const dm = new DescenderMob(spawnStep, speed, 1, false, 0);
+    this.scene.add(dm.root);
+    this.descenders.push(dm);
+  }
+
+  private advanceTutorialStep(completedLabel: string): void {
+    if (!this.tutorial || !this.p1 || !this.p2 || !this.stairs) return;
+    const t = this.tutorial;
+    t.stepIndex += 1;
+    t.stepsClimbed = 0;
+    t.turnsDone = 0;
+    t.killsInStep = 0;
+    t.switchedWeapon = false;
+    t.itemsUsedInStep = 0;
+    t.justCompletedBanner = `✅ ${completedLabel}`;
+    t.justCompletedTimer = 2.4;
+
+    this.sound.playUpgrade();
+
+    const pl = t.role === 'p1' ? this.p1 : this.p2;
+
+    if (t.role === 'p2') {
+      // Leader (P2) tutorial step setups
+      if (t.stepIndex === 1) {
+        pl.weapon = 'sling';
+        this.spawnTrainingDescender(9, 0.55);
+      } else if (t.stepIndex === 2) {
+        pl.weapon = 'sling';
+        this.spawnTrainingDescender(9, 0.52);
+        this.spawnTrainingDescender(12, 0.52);
+      } else if (t.stepIndex === 3) {
+        // Give Boulder (& Ice Trap if 2+ slots) and bring chaser close for dramatic impact
+        pl.items[0] = 'boulder';
+        if (pl.items.length > 1) pl.items[1] = 'ice_trap';
+        pl.itemUseCd = 0;
+        const closeStep = Math.max(0, pl.step - 6);
+        this.p1.step = closeStep;
+        const cn = this.stairs.getNode(closeStep);
+        if (cn) this.p1.character.placeImmediately(new THREE.Vector3(cn.x, cn.y, cn.z), cn.yaw);
+        if (this.chasers[0]) this.chasers[0].stepFloat = Math.max(-6, pl.step - 9);
+      } else if (t.stepIndex === 4) {
+        // Final sprint to summit!
+        pl.items[0] = 'ice_trap';
+        if (pl.items.length > 1) pl.items[1] = 'smoke_bomb';
+        this.spawnTrainingDescender(11, 0.85);
+        this.showBanner('🏁 마지막 미션! 천공 신전 정상(42계단)에 먼저 도달하세요!', 'success', 2.8);
+      }
+    } else {
+      // Chaser (P1) tutorial step setups
+      if (t.stepIndex === 1) {
+        pl.items[0] = 'boulder';
+        pl.itemUseCd = 0;
+        if (this.chasers[0]) this.chasers[0].stepFloat = pl.step - 4.5;
+      } else if (t.stepIndex === 2) {
+        pl.items[0] = 'ice_trap';
+        pl.itemUseCd = 0;
+        if (this.chasers[0]) this.chasers[0].stepFloat = pl.step - 5.5;
+      } else if (t.stepIndex === 3) {
+        pl.weapon = 'sling';
+        this.spawnTrainingDescender(8, 0.52);
+      } else if (t.stepIndex === 4) {
+        // Bring P2 AI within fair chase range (~9 steps ahead) for final catch-up sprint!
+        const p2Target = Math.min((this.stage?.targetSteps ?? 42) - 8, pl.step + 9);
+        this.p2.step = p2Target;
+        const n2 = this.stairs.getNode(p2Target);
+        if (n2) this.p2.character.placeImmediately(new THREE.Vector3(n2.x, n2.y, n2.z), n2.yaw);
+        pl.items[0] = 'boulder';
+        this.showBanner('🔥 마지막 미션! 앞선 선두(P2)를 따라잡아 제압하세요!', 'success', 2.8);
+      }
+    }
+
+    this.emitHud();
+  }
+
+  private onTutorialStep(player: PlayerRuntime, action: 'straight' | 'turn'): void {
+    if (!this.tutorial || player.role !== this.tutorial.role) return;
+    const t = this.tutorial;
+    if (t.stepIndex === 0) {
+      t.stepsClimbed += 1;
+      if (action === 'turn') t.turnsDone += 1;
+      if (t.stepsClimbed >= 6) {
+        this.advanceTutorialStep('STEP 1 등반 & 방향 전환 완료!');
+      }
+    }
+  }
+
+  private onTutorialWeaponSwitch(player: PlayerRuntime): void {
+    if (!this.tutorial || player.role !== this.tutorial.role) return;
+    const t = this.tutorial;
+    if (player.weapon === 'piercing') {
+      t.switchedWeapon = true;
+    }
+  }
+
+  private onTutorialKill(owner: PlayerRole): void {
+    if (!this.tutorial || owner !== this.tutorial.role) return;
+    const t = this.tutorial;
+    if (t.role === 'p2') {
+      if (t.stepIndex === 1) {
+        t.killsInStep += 1;
+        if (t.killsInStep >= 1) {
+          this.advanceTutorialStep('STEP 2 원거리 돌팔매 요격 완료!');
+        }
+      } else if (t.stepIndex === 2) {
+        t.killsInStep += 1;
+        if (t.switchedWeapon && t.killsInStep >= 1) {
+          this.advanceTutorialStep('STEP 3 관통 화살 전환·요격 완료!');
+        }
+      }
+    } else {
+      if (t.stepIndex === 3) {
+        t.killsInStep += 1;
+        if (t.killsInStep >= 1) {
+          this.advanceTutorialStep('STEP 4 전방 상단 몹 요격 완료!');
+        }
+      }
+    }
+  }
+
+  private onTutorialItemUsed(player: PlayerRuntime): void {
+    if (!this.tutorial || player.role !== this.tutorial.role) return;
+    const t = this.tutorial;
+    if (t.role === 'p2' && t.stepIndex === 3) {
+      t.itemsUsedInStep += 1;
+      this.advanceTutorialStep('STEP 4 방해 아이템 견제 완료!');
+    } else if (t.role === 'p1' && t.stepIndex === 1) {
+      t.itemsUsedInStep += 1;
+      this.advanceTutorialStep('STEP 2 바위 투척으로 하단 몹 저지 완료!');
+    } else if (t.role === 'p1' && t.stepIndex === 2) {
+      t.itemsUsedInStep += 1;
+      this.advanceTutorialStep('STEP 3 빙판 함정 설치 완료!');
+    }
+  }
+
+  private updateTutorialSafety(dt: number): void {
+    if (!this.tutorial || !this.stage || !this.p1 || !this.p2 || !this.stairs) return;
+    const t = this.tutorial;
+
+    if (t.justCompletedTimer > 0) {
+      t.justCompletedTimer = Math.max(0, t.justCompletedTimer - dt);
+      if (t.justCompletedTimer === 0) t.justCompletedBanner = null;
+    }
+
+    const pl = t.role === 'p1' ? this.p1 : this.p2;
+
+    if (t.stepIndex < 4) {
+      // Keep bottom chaser mob safely behind during early training steps
+      for (const mob of this.chasers) {
+        const minSafeGap = t.role === 'p1' && (t.stepIndex === 1 || t.stepIndex === 2) ? 4.2 : 6.5;
+        if (mob.stepFloat > pl.step - minSafeGap) {
+          mob.stepFloat = pl.step - minSafeGap;
+        }
+      }
+
+      // Keep AI opponent from ending the tutorial prematurely
+      if (t.role === 'p2') {
+        if (this.p1.step > this.p2.step - 5) {
+          this.p1.step = Math.max(0, this.p2.step - 5);
+        }
+        // Prevent P2 from accidentally crossing summit before Step 4
+        if (this.p2.step >= this.stage.targetSteps - 5) {
+          this.p2.step = this.stage.targetSteps - 6;
+          const hold = this.stairs.getNode(this.p2.step);
+          if (hold) this.p2.character.placeImmediately(new THREE.Vector3(hold.x, hold.y, hold.z), hold.yaw);
+        }
+      } else {
+        // Keep P2 AI ahead of P1 during training Steps 0..3
+        const desiredP2 = Math.min(this.stage.targetSteps - 6, Math.max(this.p2.step, this.p1.step + 9));
+        if (this.p2.step !== desiredP2) {
+          this.p2.step = desiredP2;
+          const n2 = this.stairs.getNode(desiredP2);
+          if (n2) this.p2.character.placeImmediately(new THREE.Vector3(n2.x, n2.y, n2.z), n2.yaw);
+        }
+      }
+
+      // Respawn training descender if player missed it during combat steps
+      const needsDescender =
+        (t.role === 'p2' && (t.stepIndex === 1 || t.stepIndex === 2)) ||
+        (t.role === 'p1' && t.stepIndex === 3);
+      if (needsDescender && this.descenders.length === 0) {
+        this.spawnTrainingDescender(9, 0.52);
+        if (t.role === 'p2' && t.stepIndex === 2) {
+          this.spawnTrainingDescender(12, 0.52);
+        }
+      }
+
+      // Ensure player has required training item during item steps
+      const hasAnyTutorialItem = pl.items.some((it) => it !== null);
+      if (
+        ((t.role === 'p2' && t.stepIndex === 3) || (t.role === 'p1' && (t.stepIndex === 1 || t.stepIndex === 2))) &&
+        !hasAnyTutorialItem
+      ) {
+        pl.items[0] = t.role === 'p1' && t.stepIndex === 2 ? 'ice_trap' : 'boulder';
+      }
+    }
+  }
+
+  private buildTutorialHud(): TutorialHudState | null {
+    if (!this.tutorial || !this.stage || !this.p1 || !this.p2) return null;
+    const t = this.tutorial;
+
+    if (t.role === 'p2') {
+      const steps: {
+        title: string;
+        instruction: string;
+        keyHint: string;
+        progressText: string;
+        highlight: TutorialHighlightTarget;
+      }[] = [
+        {
+          title: '기본 오르기 & 방향 전환',
+          instruction: '계단이 직진이면 [오르기], 꺾이면 [방향 전환]을 눌러 6계단 올라가세요.',
+          keyHint: 'D/→/Space (오르기) · A/←/Shift (방향 전환)',
+          progressText: `${Math.min(6, t.stepsClimbed)} / 6 계단`,
+          highlight: 'step',
+        },
+        {
+          title: '원거리 요격 (돌팔매)',
+          instruction: '위에서 상단 하강 몹이 내려옵니다! 돌팔매를 발사해 전방 몹을 요격하세요.',
+          keyHint: 'F / E / 마우스 좌클릭 (요격 발사)',
+          progressText: `${t.killsInStep} / 1 처치`,
+          highlight: 'fire',
+        },
+        {
+          title: '무기 전환 (관통 화살)',
+          instruction: t.switchedWeapon
+            ? '관통 화살 장착 완료! 발사해 일렬로 내려오는 상단 몹을 관통 요격하세요.'
+            : '먼저 [Q] 또는 [Tab]을 눌러 ⚡ 관통 화살로 무기를 전환하세요!',
+          keyHint: t.switchedWeapon ? 'F / 좌클릭 (관통 화살 발사)' : 'Q / Tab (무기 전환)',
+          progressText: t.switchedWeapon ? '무기 전환 완료 · 1체 요격' : '관통 화살 전환 대기',
+          highlight: t.switchedWeapon ? 'fire' : 'weapon',
+        },
+        {
+          title: '방해 아이템으로 추격자 견제',
+          instruction: '지급된 🪨 굴러가는 바위를 사용해 아래에서 쫓아오는 추격자와 몹을 넉백시키세요!',
+          keyHint: '1 / R / 마우스 우클릭 (방해 아이템 사용)',
+          progressText: `${t.itemsUsedInStep} / 1 사용`,
+          highlight: 'item',
+        },
+        {
+          title: '실전 완주 — 정상(42계단) 도달!',
+          instruction: '모든 기술을 익혔습니다! 추격자와 상단 몹을 뚫고 천공 신전 정상에 도달하세요.',
+          keyHint: `현재 고도 ${this.p2.step} / ${this.stage.targetSteps} 계단`,
+          progressText: `${Math.min(100, Math.round((this.p2.step / this.stage.targetSteps) * 100))}%`,
+          highlight: 'step',
+        },
+      ];
+      const cur = steps[Math.min(steps.length - 1, t.stepIndex)];
+      return {
+        role: 'p2',
+        stepIndex: t.stepIndex,
+        totalSteps: 5,
+        ...cur,
+        justCompletedBanner: t.justCompletedBanner,
+      };
+    }
+
+    // Chaser (P1) tutorial steps
+    const steps: {
+      title: string;
+      instruction: string;
+      keyHint: string;
+      progressText: string;
+      highlight: TutorialHighlightTarget;
+    }[] = [
+      {
+        title: '고속 등반 & 방향 전환 리듬',
+        instruction: '추격자는 멈추면 하단 몹에게 잡힙니다! 리듬에 맞춰 6계단 빠르게 올라가세요.',
+        keyHint: 'D/→/Space (오르기) · A/←/Shift (방향 전환)',
+        progressText: `${Math.min(6, t.stepsClimbed)} / 6 계단`,
+        highlight: 'step',
+      },
+      {
+        title: '방해 아이템 ① 굴러가는 바위',
+        instruction: '아래에서 하단 몹이 바짝 쫓아옵니다! 🪨 바위를 굴려 하단 몹을 뒤로 밀어내세요.',
+        keyHint: '1 / R / 마우스 우클릭 (바위 투척)',
+        progressText: `${t.itemsUsedInStep} / 1 사용`,
+        highlight: 'item',
+      },
+      {
+        title: '방해 아이템 ② 빙판 함정 설치',
+        instruction: '이번엔 계단에 ❄️ 빙판 함정을 설치해 뒤따라오는 하단 몹의 이동 속도를 늦추세요!',
+        keyHint: '1 / R / 마우스 우클릭 (빙판 설치)',
+        progressText: `${t.itemsUsedInStep} / 1 설치`,
+        highlight: 'item',
+      },
+      {
+        title: '전방 위협 요격 (무기 활용)',
+        instruction: '추격 경로에 상단 몹이 나타났습니다! 무기 전환(Q) 또는 원거리 공격(F/클릭)으로 요격하세요.',
+        keyHint: 'Q (무기 전환) · F / 좌클릭 (요격 발사)',
+        progressText: `${t.killsInStep} / 1 처치`,
+        highlight: t.switchedWeapon ? 'fire' : 'weapon',
+      },
+      {
+        title: '실전 추격 — 선두(P2) 따라잡기!',
+        instruction: '모든 훈련 완료! 하단 몹을 따돌리고 앞선 선두(P2)와 접촉해 추격전을 제압하세요!',
+        keyHint: `선두까지 남은 거리: ${Math.max(0, this.p2.step - this.p1.step)} 계단`,
+        progressText: `격차 ${Math.max(0, this.p2.step - this.p1.step)}칸`,
+        highlight: 'step',
+      },
+    ];
+    const cur = steps[Math.min(steps.length - 1, t.stepIndex)];
+    return {
+      role: 'p1',
+      stepIndex: t.stepIndex,
+      totalSteps: 5,
+      ...cur,
+      justCompletedBanner: t.justCompletedBanner,
+    };
   }
 
   dispose(): void {
