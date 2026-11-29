@@ -18,14 +18,21 @@
   padding: 0;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html,
 body,
 #app {
+  position: fixed;
+  inset: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
   background: #0b162c;
   color: var(--text-main);
   font-family: 'Noto Sans KR', system-ui, -apple-system, sans-serif;
@@ -37,6 +44,7 @@ body,
   width: 100%;
   height: 100%;
   display: block;
+  touch-action: none;
 }
 
 #ui-root {
@@ -44,6 +52,7 @@ body,
   inset: 0;
   pointer-events: none;
   z-index: 10;
+  touch-action: manipulation;
 }
 
 button {
@@ -52,6 +61,7 @@ button {
   border: none;
   color: inherit;
   background: none;
+  touch-action: manipulation;
 }
 
 .pointer-auto {
@@ -74,6 +84,9 @@ button {
   );
   pointer-events: auto;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
 }
 
 .top-bar {
@@ -668,7 +681,7 @@ kbd {
 /* ==================== Bottom Action Dock ==================== */
 .hud-bottom {
   position: absolute;
-  bottom: 16px;
+  bottom: max(16px, env(safe-area-inset-bottom));
   left: 16px;
   right: 100px;
   display: flex;
@@ -676,6 +689,18 @@ kbd {
   justify-content: space-between;
   gap: 14px;
   flex-wrap: wrap;
+}
+
+@media (max-width: 640px) {
+  .hud-bottom {
+    left: 10px;
+    right: 84px;
+    gap: 8px;
+  }
+  .step-btn {
+    min-width: 92px;
+    padding: 11px 10px;
+  }
 }
 
 .loadout-panel {
@@ -876,6 +901,9 @@ kbd {
   width: min(860px, 95vw);
   max-height: 90vh;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
   border-radius: 22px;
   background: var(--bg-glass-strong);
   border: 1px solid rgba(255, 255, 255, 0.16);
@@ -1127,9 +1155,11 @@ kbd {
   border: 1px solid rgba(255, 255, 255, 0.18);
   color: #ffffff;
   font-family: inherit;
-  font-size: 13px;
+  font-size: 16px; /* >= 16px prevents iOS Safari auto-zoom on input focus */
   font-weight: 700;
   outline: none;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .nick-input:focus {

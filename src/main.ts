@@ -323,3 +323,51 @@ canvas.addEventListener('mousedown', (e) => {
 canvas.addEventListener('contextmenu', (e) => {
   if (engine.isRunning()) e.preventDefault();
 });
+
+// ==================== Mobile Viewport & Zoom Lock ====================
+
+// Block iOS Safari pinch-zoom gestures
+document.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
+document.addEventListener('gesturechange', (e) => e.preventDefault(), { passive: false });
+document.addEventListener('gestureend', (e) => e.preventDefault(), { passive: false });
+
+// Block double-tap zoom during rapid button tapping on mobile browsers
+document.addEventListener(
+  'dblclick',
+  (e) => {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+      e.preventDefault();
+    }
+  },
+  { passive: false }
+);
+
+let lastTouchEndTime = 0;
+document.addEventListener(
+  'touchend',
+  (e) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') return;
+    // During active gameplay (where controls use pointerdown) or on non-menu surfaces, block rapid double-tap zoom
+    const isMenuClickTarget = !engine.isRunning() && Boolean(target?.closest('button'));
+    if (isMenuClickTarget) return;
+    const now = performance.now();
+    if (now - lastTouchEndTime <= 320) {
+      e.preventDefault();
+    }
+    lastTouchEndTime = now;
+  },
+  { passive: false }
+);
+
+// Prevent multi-touch pinch zoom while still allowing multi-finger rapid button taps
+document.addEventListener(
+  'touchmove',
+  (e) => {
+    if (e.touches.length > 1) {
+      e.preventDefault();
+    }
+  },
+  { passive: false }
+);
