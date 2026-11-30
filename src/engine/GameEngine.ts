@@ -2459,7 +2459,9 @@ export class GameEngine {
       const steps: {
         title: string;
         instruction: string;
+        touchInstruction?: string;
         keyHint: string;
+        touchHint?: string;
         progressText: string;
         highlight: TutorialHighlightTarget;
       }[] = [
@@ -2467,6 +2469,7 @@ export class GameEngine {
           title: '기본 오르기 & 방향 전환',
           instruction: '계단이 직진이면 [오르기], 꺾이면 [방향 전환]을 눌러 6계단 올라가세요.',
           keyHint: 'D/→/Space (오르기) · A/←/Shift (방향 전환)',
+          touchHint: '하단 [⬆ 오르기] · [↩ 방향 전환] 버튼 터치',
           progressText: `${Math.min(6, t.stepsClimbed)} / 6 계단`,
           highlight: 'step',
         },
@@ -2474,6 +2477,7 @@ export class GameEngine {
           title: '원거리 요격 (돌팔매)',
           instruction: '위에서 상단 하강 몹이 내려옵니다! 돌팔매를 발사해 전방 몹을 요격하세요.',
           keyHint: 'F / E / 마우스 좌클릭 (요격 발사)',
+          touchHint: '하단 [🎯 요격] 버튼 터치',
           progressText: `${t.killsInStep} / 1 처치`,
           highlight: 'fire',
         },
@@ -2482,7 +2486,11 @@ export class GameEngine {
           instruction: t.switchedWeapon
             ? '관통 화살 장착 완료! 발사해 일렬로 내려오는 상단 몹을 관통 요격하세요.'
             : '먼저 [Q] 또는 [Tab]을 눌러 ⚡ 관통 화살로 무기를 전환하세요!',
+          touchInstruction: t.switchedWeapon
+            ? '관통 화살 장착 완료! [🎯 요격]으로 일렬로 내려오는 상단 몹을 관통 요격하세요.'
+            : '먼저 하단 [⚡ 관통 화살] 버튼을 터치해 무기를 전환하세요!',
           keyHint: t.switchedWeapon ? 'F / 좌클릭 (관통 화살 발사)' : 'Q / Tab (무기 전환)',
+          touchHint: t.switchedWeapon ? '하단 [🎯 요격] 버튼 터치' : '하단 [⚡ 관통 화살] 버튼 터치',
           progressText: t.switchedWeapon ? '무기 전환 완료 · 1체 요격' : '관통 화살 전환 대기',
           highlight: t.switchedWeapon ? 'fire' : 'weapon',
         },
@@ -2490,6 +2498,7 @@ export class GameEngine {
           title: '방해 아이템으로 추격자 견제',
           instruction: '지급된 🪨 굴러가는 바위를 사용해 아래에서 쫓아오는 추격자와 몹을 넉백시키세요!',
           keyHint: '1 / R / 마우스 우클릭 (방해 아이템 사용)',
+          touchHint: '하단 [🪨 바위] 아이템 슬롯 터치',
           progressText: `${t.itemsUsedInStep} / 1 사용`,
           highlight: 'item',
         },
@@ -2497,6 +2506,7 @@ export class GameEngine {
           title: `실전 완주 — 정상(${this.stage.targetSteps}계단) 도달!`,
           instruction: '모든 기술을 익혔습니다! 추격자와 상단 몹을 뚫고 천공 신전 정상에 도달하세요.',
           keyHint: `현재 고도 ${this.p2.step} / ${this.stage.targetSteps} 계단`,
+          touchHint: `현재 고도 ${this.p2.step} / ${this.stage.targetSteps} 계단`,
           progressText: `${Math.min(100, Math.round((this.p2.step / this.stage.targetSteps) * 100))}%`,
           highlight: 'step',
         },
@@ -2515,7 +2525,9 @@ export class GameEngine {
     const steps: {
       title: string;
       instruction: string;
+      touchInstruction?: string;
       keyHint: string;
+      touchHint?: string;
       progressText: string;
       highlight: TutorialHighlightTarget;
     }[] = [
@@ -2523,6 +2535,7 @@ export class GameEngine {
         title: '고속 등반 & 방향 전환 리듬',
         instruction: '추격자는 멈추면 하단 몹에게 잡힙니다! 리듬에 맞춰 6계단 빠르게 올라가세요.',
         keyHint: 'D/→/Space (오르기) · A/←/Shift (방향 전환)',
+        touchHint: '하단 [⬆ 오르기] · [↩ 방향 전환] 버튼 터치',
         progressText: `${Math.min(6, t.stepsClimbed)} / 6 계단`,
         highlight: 'step',
       },
@@ -2530,6 +2543,7 @@ export class GameEngine {
         title: '방해 아이템 ① 굴러가는 바위',
         instruction: '아래에서 하단 몹이 바짝 쫓아옵니다! 🪨 바위를 굴려 하단 몹을 뒤로 밀어내세요.',
         keyHint: '1 / R / 마우스 우클릭 (바위 투척)',
+        touchHint: '하단 [🪨 바위] 아이템 슬롯 터치',
         progressText: `${t.itemsUsedInStep} / 1 사용`,
         highlight: 'item',
       },
@@ -2537,13 +2551,16 @@ export class GameEngine {
         title: '방해 아이템 ② 빙판 함정 설치',
         instruction: '이번엔 계단에 ❄️ 빙판 함정을 설치해 뒤따라오는 하단 몹의 이동 속도를 늦추세요!',
         keyHint: '1 / R / 마우스 우클릭 (빙판 설치)',
+        touchHint: '하단 [❄️ 빙판] 아이템 슬롯 터치',
         progressText: `${t.itemsUsedInStep} / 1 설치`,
         highlight: 'item',
       },
       {
         title: '전방 위협 요격 (무기 활용)',
         instruction: '추격 경로에 상단 몹이 나타났습니다! 무기 전환(Q) 또는 원거리 공격(F/클릭)으로 요격하세요.',
+        touchInstruction: '추격 경로에 상단 몹이 나타났습니다! 하단 무기 전환 또는 [🎯 요격] 버튼으로 처치하세요.',
         keyHint: 'Q (무기 전환) · F / 좌클릭 (요격 발사)',
+        touchHint: '하단 [⚡ 관통 화살] · [🎯 요격] 버튼 터치',
         progressText: `${t.killsInStep} / 1 처치`,
         highlight: t.switchedWeapon ? 'fire' : 'weapon',
       },
@@ -2551,6 +2568,7 @@ export class GameEngine {
         title: '실전 추격 — 선두(P2) 따라잡기!',
         instruction: '모든 훈련 완료! 하단 몹을 따돌리고 앞선 선두(P2)와 접촉해 추격전을 제압하세요!',
         keyHint: `선두까지 남은 거리: ${Math.max(0, this.p2.step - this.p1.step)} 계단`,
+        touchHint: `선두까지 남은 거리: ${Math.max(0, this.p2.step - this.p1.step)} 계단`,
         progressText: `격차 ${Math.max(0, this.p2.step - this.p1.step)}칸`,
         highlight: 'step',
       },

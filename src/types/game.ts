@@ -277,7 +277,9 @@ export interface TutorialHudState {
   totalSteps: number;
   title: string;
   instruction: string;
+  touchInstruction?: string;
   keyHint: string;
+  touchHint?: string;
   progressText: string;
   highlight: TutorialHighlightTarget;
   justCompletedBanner: string | null;
