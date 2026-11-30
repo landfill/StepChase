@@ -1,4 +1,11 @@
-import { joinRoom, type MessageAction, type RequestAction, type Room, type UserState } from 'trystero';
+import {
+  joinRoom,
+  type MessageAction,
+  type RequestAction,
+  type Room,
+  type TurnServerConfig,
+  type UserState,
+} from 'trystero';
 import {
   LobbyRoomAd,
   MatchSummary,
@@ -10,6 +17,15 @@ import {
 
 const APP_ID = 'stepchase-online-p2p-v1';
 const PUBLIC_LOBBY_ROOM = 'stepchase-public-lobby-v1';
+const TURN_API_ENDPOINT = '/api/turn';
+const TURN_FETCH_TIMEOUT_MS = 4500;
+const TURN_CACHE_MAX_AGE_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+interface TurnApiResponse {
+  configured?: boolean;
+  turnServers?: TurnServerConfig[];
+  ttl?: number;
+}
 
 interface RawRoomAd {
   roomId: string;
@@ -58,6 +74,7 @@ export class NetworkManager {
 
   // Lobby room state
   private lobbyRoom: Room | null = null;
+  private lobbyConnectPromise: Promise<void> | null = null;
   private lobbyConnected = false;
   private selfLobbyPeerId = '';
   private roomAdState: UserState<RawRoomAd | null> | null = null;
@@ -65,6 +82,11 @@ export class NetworkManager {
   private discoveredRooms = new Map<string, LobbyRoomAd>(); // keyed by hostPeerId
   private hostedAd: LobbyRoomAd | null = null;
   private joiningInFlight = false;
+
+  // Dynamic Cloudflare TURN relay config cache
+  private turnConfig: TurnServerConfig[] = [];
+  private turnConfigExpiresAt = 0;
+  private turnFetchPromise: Promise<TurnServerConfig[]> | null = null;
 
   // Dedicated 1:1 Match room state
   private matchRoom: Room | null = null;
@@ -80,7 +102,69 @@ export class NetworkManager {
     this.callbacks = callbacks;
   }
 
+  private async loadTurnConfig(): Promise<TurnServerConfig[]> {
+    if (this.turnConfig.length > 0 && Date.now() < this.turnConfigExpiresAt) {
+      return this.turnConfig;
+    }
+    if (this.turnFetchPromise) {
+      return this.turnFetchPromise;
+    }
+
+    this.turnFetchPromise = (async () => {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), TURN_FETCH_TIMEOUT_MS);
+      try {
+        const res = await fetch(TURN_API_ENDPOINT, {
+          method: 'GET',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!res.ok) return this.turnConfig;
+        const data = (await res.json()) as TurnApiResponse;
+        if (Array.isArray(data.turnServers) && data.turnServers.length > 0) {
+          this.turnConfig = data.turnServers;
+          const ttlMs = typeof data.ttl === 'number' && data.ttl > 0 ? data.ttl * 500 : TURN_CACHE_MAX_AGE_MS;
+          this.turnConfigExpiresAt = Date.now() + Math.min(ttlMs, TURN_CACHE_MAX_AGE_MS);
+        }
+      } catch {
+        // Fallback silently to STUN-only when /api/turn is unavailable (e.g., local vite dev)
+      } finally {
+        window.clearTimeout(timer);
+        this.turnFetchPromise = null;
+      }
+      return this.turnConfig;
+    })();
+
+    return this.turnFetchPromise;
+  }
+
   async connectLobby(): Promise<void> {
+    if (this.lobbyRoom) {
+      this.emitLobby();
+      return;
+    }
+    if (this.lobbyConnectPromise) {
+      return this.lobbyConnectPromise;
+    }
+
+    if (typeof window !== 'undefined' && !window.crypto?.subtle) {
+      this.callbacks.onNotice(
+        '보안 연결(HTTPS) 환경에서만 온라인 로비에 접속할 수 있습니다.',
+        'danger'
+      );
+      return;
+    }
+
+    this.lobbyConnectPromise = this.connectLobbyInternal();
+    try {
+      await this.lobbyConnectPromise;
+    } finally {
+      this.lobbyConnectPromise = null;
+    }
+  }
+
+  private async connectLobbyInternal(): Promise<void> {
+    const turnConfig = await this.loadTurnConfig();
     if (this.lobbyRoom) {
       this.emitLobby();
       return;
@@ -91,10 +175,22 @@ export class NetworkManager {
         appId: APP_ID,
         identity: 'none',
         relayConfig: { warnOnRelayFailure: false },
+        ...(turnConfig.length > 0 ? { turnConfig } : {}),
       },
       PUBLIC_LOBBY_ROOM
     );
     this.lobbyRoom = room;
+
+    room.onError((err) => {
+      if (err.code === 'relay-failed') {
+        this.callbacks.onNotice('공용 릴레이 연결이 불안정합니다. 잠시 후 다시 시도해 주세요.', 'warn');
+      } else if (err.code === 'peer-connect-failed' && !err.turnConfigured) {
+        this.callbacks.onNotice(
+          '다른 네트워크 기기와 P2P 연결이 차단되었습니다. TURN 중계 설정을 확인해 주세요.',
+          'warn'
+        );
+      }
+    });
 
     const adState = room.makeUserState<RawRoomAd | null>('room-ad', null);
     this.roomAdState = adState;
@@ -310,10 +406,20 @@ export class NetworkManager {
         identity: 'none',
         maxUsers: 2,
         relayConfig: { warnOnRelayFailure: false },
+        ...(this.turnConfig.length > 0 ? { turnConfig: this.turnConfig } : {}),
       },
       ctx.roomId
     );
     this.matchRoom = room;
+
+    room.onError((err) => {
+      if (err.code === 'peer-connect-failed' && this.activeMatch && !this.opponentPeerId) {
+        this.callbacks.onNotice(
+          '상대와 P2P 연결을 재시도 중입니다. 방화벽/통신망 상태에 따라 몇 초 걸릴 수 있습니다.',
+          'warn'
+        );
+      }
+    });
 
     this.inputAction = room.makeAction<RemoteActionPayload>('p-input');
     this.stateAction = room.makeAction<NetStateSnapshot>('g-state');
