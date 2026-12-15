@@ -267,6 +267,14 @@ export interface MatchSummary {
   killBonusGold: number;
   timeBonusGold: number;
   newlyUnlockedStage: number | null;
+  /** 온라인 대전에서 방장이 역할별로 계산한 보상. 없으면 이전 버전 방장의 메시지다. */
+  rewardsByRole?: Record<PlayerRole, OnlineRoleReward>;
+}
+
+export interface OnlineRoleReward {
+  goldEarned: number;
+  stonesEarned: number;
+  killBonusGold: number;
 }
 
 export type TutorialHighlightTarget = 'step' | 'fire' | 'weapon' | 'item' | 'none';
