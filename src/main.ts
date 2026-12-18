@@ -1,373 +1,233 @@
+import '@fontsource/orbitron/latin-600.css';
+import '@fontsource/orbitron/latin-800.css';
+import '@fontsource/orbitron/latin-900.css';
 import './styles/main.css';
-import stagesRaw from './data/stages.json';
-import { GameMode, PlayerRole, StageConfig } from './types/game';
+import stages from './data/stages.json';
+import { mountSkyRun } from './skyRun';
+import { GameEngine } from './engine/GameEngine';
 import { SaveManager } from './systems/SaveManager';
 import { SoundManager } from './systems/SoundManager';
-import { NetworkManager } from './systems/NetworkManager';
-import { GameEngine } from './engine/GameEngine';
+import type { NetworkManager } from './systems/NetworkManager';
 import { UIManager } from './ui/UIManager';
+import type { PlayerRole, RemoteActionPayload, StageConfig } from './types/game';
 
-const STAGES: StageConfig[] = stagesRaw as StageConfig[];
+const STAGES: StageConfig[] = stages as StageConfig[];
+const LAST_STAGE = Math.max(...STAGES.map((stage) => stage.id));
 
+const root = document.getElementById('app')!;
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
-const uiRoot = document.getElementById('ui-root') as HTMLElement;
 
-const saveManager = new SaveManager();
-const soundManager = new SoundManager();
-soundManager.setMuted(saveManager.getData().muted);
-
-let engine: GameEngine;
-let ui: UIManager;
-let network: NetworkManager;
-
-function dispatchPlayerAction(
-  role: PlayerRole,
-  kind: 'step_straight' | 'step_turn' | 'attack' | 'switch_weapon' | 'use_item',
-  slot?: number
-): void {
-  const online = engine.getOnlineContext();
-  if (online && !online.isHost) {
-    // Guest forwards inputs directly to Host over WebRTC DataChannel
-    if (kind === 'step_straight') network.sendGuestAction({ kind: 'step', action: 'straight' });
-    else if (kind === 'step_turn') network.sendGuestAction({ kind: 'step', action: 'turn' });
-    else if (kind === 'attack') network.sendGuestAction({ kind: 'attack' });
-    else if (kind === 'switch_weapon') network.sendGuestAction({ kind: 'switch_weapon' });
-    else if (kind === 'use_item') network.sendGuestAction({ kind: 'use_item', slot });
-    return;
-  }
-
-  // Host or offline local simulation executes immediately
-  const targetRole = online ? online.localRole : role;
-  if (kind === 'step_straight') engine.handleStepInput(targetRole, 'straight');
-  else if (kind === 'step_turn') engine.handleStepInput(targetRole, 'turn');
-  else if (kind === 'attack') engine.handleAttackInput(targetRole);
-  else if (kind === 'switch_weapon') engine.handleSwitchWeapon(targetRole);
-  else if (kind === 'use_item') engine.handleUseItem(targetRole, slot);
+// Probe the actual game canvas so Three.js can reuse the WebGL2 context.
+if (typeof WebGL2RenderingContext === 'undefined' ||
+    !canvas.getContext('webgl2', { alpha: true, antialias: true, powerPreference: 'high-performance' })) {
+  mountSkyRun(root);
+} else {
+  startGame();
 }
 
-network = new NetworkManager({
-  onLobbyUpdated: (rooms, peerCount, connected) => {
-    ui.updateLobbyState(rooms, peerCount, connected);
-  },
-  onNotice: (message, tone) => {
-    ui.showLobbyNotice(message, tone);
-  },
-  onHostingChanged: (hosting) => {
-    ui.setHostingRoom(hosting);
-  },
-  onMatchReady: (ctx) => {
-    const st = STAGES.find((s) => s.id === ctx.stageId) ?? STAGES[0];
-    engine.startOnlineMatch(st, ctx, saveManager.getComputedStats());
-    ui.showPlaying();
-  },
-  onRemoteAction: (action) => {
-    engine.applyRemoteAction(action);
-  },
-  onStateSnapshot: (snapshot) => {
-    engine.applyNetSnapshot(snapshot);
-  },
-  onRemoteMatchEnd: (summary) => {
-    engine.finishRemoteMatch(summary);
-  },
-  onOpponentDisconnected: (reason) => {
-    network.leaveMatch();
-    if (engine.isRunning() && engine.getMode() === 'online_p2p') {
-      const st = ui.getSelectedStage();
-      engine.startShowcase(st);
-      ui.showMenu(st.id);
-    }
-    ui.showLobbyNotice(reason, 'warn');
-  },
-  onPingUpdate: (pingMs) => {
-    engine.setOnlinePing(pingMs);
-  },
-});
+function startGame() {
+  const save = new SaveManager();
+  const sound = new SoundManager();
+  sound.setMuted(save.getData().muted);
+  const touch = matchMedia('(hover: none) and (pointer: coarse)');
+  const mobile = () => root.clientWidth <= 820 || touch.matches;
+  root.classList.toggle('is-mobile', mobile());
+  const updateMobile = () => {
+    const compact = mobile();
+    root.classList.toggle('is-mobile', compact);
+    ui.setMobile(compact);
+  };
+  window.addEventListener('resize', updateMobile);
+  touch.addEventListener('change', () => {
+    updateMobile();
+    engine.resize(root.clientWidth, root.clientHeight);
+  });
 
-ui = new UIManager(uiRoot, STAGES, saveManager, {
-  onSelectStage: (stageId) => {
-    const st = STAGES.find((s) => s.id === stageId);
-    if (st && !engine.isRunning()) {
-      engine.startShowcase(st);
-    }
-  },
-  onSelectMode: (mode) => {
-    if (mode === 'online_p2p') {
-      network.connectLobby().catch(() => {});
-    } else {
-      network.cancelHostedRoom().catch(() => {});
-    }
-  },
-  onStartMatch: (stageId, mode) => {
-    const st = STAGES.find((s) => s.id === stageId) ?? STAGES[0];
-    engine.startMatch(st, mode, saveManager.getComputedStats());
-    ui.showPlaying();
-  },
-  onStep: (role, action) => {
-    dispatchPlayerAction(role, action === 'turn' ? 'step_turn' : 'step_straight');
-  },
-  onAttack: (role) => {
-    dispatchPlayerAction(role, 'attack');
-  },
-  onSwitchWeapon: (role) => {
-    dispatchPlayerAction(role, 'switch_weapon');
-  },
-  onUseItem: (role, slot) => {
-    dispatchPlayerAction(role, 'use_item', slot);
-  },
-  onTogglePause: () => {
-    if (engine.getMode() === 'online_p2p') return;
-    engine.setPaused(!engine.isPaused());
-  },
-  onReturnMenu: () => {
-    if (engine.getMode() === 'online_p2p' || network.getActiveMatch()) {
-      network.leaveMatch();
-      network.connectLobby().catch(() => {});
-    }
-    const st = ui.getSelectedStage();
-    engine.startShowcase(st);
-    ui.showMenu(st.id);
-  },
-  onToggleMute: () => {
-    const nextMuted = !soundManager.isMuted();
-    soundManager.setMuted(nextMuted);
-    saveManager.setMuted(nextMuted);
-    ui.refresh();
-  },
-  onPurchaseUpgrade: (id) => {
-    if (saveManager.purchaseUpgrade(id)) {
-      soundManager.playUpgrade();
-      ui.refresh();
-    }
-  },
-  onResetSave: () => {
-    saveManager.resetProgress();
-    soundManager.setMuted(false);
-    ui.showMenu(0);
-    engine.startShowcase(STAGES[0]);
-  },
-  onCreateOnlineRoom: (hostName, stageId, hostRole) => {
-    network.createPublicRoom(hostName, stageId, hostRole).catch(() => {});
-  },
-  onCancelOnlineRoom: () => {
-    network.cancelHostedRoom().catch(() => {});
-  },
-  onJoinOnlineRoom: (room, guestName) => {
-    network.joinPublicRoom(room, guestName).catch(() => {});
-  },
-});
+  let networkClosed = Promise.resolve();
+  let network: NetworkManager | null = null;
+  let networkTicket = 0;
 
-engine = new GameEngine(canvas, soundManager, {
-  onHudUpdate: (snapshot) => {
-    ui.updateHud(snapshot);
-  },
-  onNetStateEmit: (netSnap) => {
-    network.sendStateSnapshot(netSnap);
-  },
-  onMatchEnd: (summary) => {
-    const online = engine.getOnlineContext();
-    if (online?.isHost) {
-      network.sendMatchEnd(summary);
-    }
-    saveManager.addCurrency(summary.goldEarned, summary.stonesEarned);
-    if (summary.won && summary.mode !== 'versus_2p' && summary.mode !== 'online_p2p') {
-      if (summary.stageId === 0) {
-        saveManager.recordTutorialClear(summary.mode === 'campaign_p1' ? 'p1' : 'p2');
-      } else {
-        const maxStageId = Math.max(...STAGES.map((st) => st.id));
-        summary.newlyUnlockedStage = saveManager.recordStageClear(
-          summary.stageId,
-          summary.elapsedSec,
-          maxStageId
-        );
+  const closeNetwork = () => {
+    networkTicket++;
+    if (network) networkClosed = network.dispose();
+    network = null;
+  };
+  const showMenu = () => {
+    engine.startShowcase(ui.getSelectedStage(), ui.getSelectedMode());
+    ui.showMenu();
+  };
+  const openNetwork = async () => {
+    const ticket = ++networkTicket;
+    try {
+      if (!network) {
+        const [{ NetworkManager }] = await Promise.all([import('./systems/NetworkManager'), networkClosed]);
+        if (ticket !== networkTicket) return;
+        network = new NetworkManager({
+          onLobbyUpdated: (rooms, peerCount, connected) => ui.updateLobbyState(rooms, peerCount, connected),
+          onNotice: (message, tone) => ui.showLobbyNotice(message, tone),
+          onHostingChanged: (room) => ui.setHostingRoom(room),
+          onMatchReady: (ctx) => {
+            const stage = STAGES.find((candidate) => candidate.id === ctx.stageId && !candidate.isTutorial);
+            if (!stage) return;
+            engine.startOnlineMatch(stage, ctx, save.getComputedStats());
+            ui.showPlaying();
+            root.focus({ preventScroll: true });
+          },
+          onRemoteAction: (action) => engine.applyRemoteAction(action),
+          onStateSnapshot: (snapshot) => engine.applyNetSnapshot(snapshot),
+          onRemoteMatchEnd: (summary) => engine.finishRemoteMatch(summary),
+          onOpponentDisconnected: (reason) => {
+            void network?.leaveMatch();
+            if (engine.isRunning() && engine.getOnlineContext()) showMenu();
+            ui.showLobbyNotice(reason, 'warn');
+          },
+          onPingUpdate: (ms) => engine.setOnlinePing(ms),
+        });
       }
+      await network.connectLobby();
+    } catch {
+      if (ticket === networkTicket) ui.showLobbyNotice('온라인 로비를 열지 못했습니다. 다시 선택해 주세요.', 'warn');
     }
-    ui.showResult(summary);
-  },
-});
+  };
 
-// Start scenic 3D staircase showcase immediately on launch
-engine.startShowcase(STAGES[0]);
+  const localRole = (): PlayerRole => engine.getOnlineContext()?.localRole ?? (ui.getSelectedMode() === 'campaign_p1' ? 'p1' : 'p2');
+  const play = (action: RemoteActionPayload, role: PlayerRole = localRole()) => {
+    if (!engine.isRunning() || engine.isPaused()) return;
+    const online = engine.getOnlineContext();
+    if (online && !online.isHost) {
+      network?.sendGuestAction(action);
+      return;
+    }
+    if (action.kind === 'step') engine.handleStepInput(role, action.action);
+    else if (action.kind === 'attack') engine.handleAttackInput(role);
+    else if (action.kind === 'switch_weapon') engine.handleSwitchWeapon(role);
+    else if (action.kind === 'use_item') engine.handleUseItem(role, action.slot);
+  };
 
-// Cleanly advertise room closure on tab exit
-window.addEventListener('beforeunload', () => {
-  network.dispose();
-});
+  const ui = new UIManager(document.getElementById('ui-root')!, STAGES, save, {
+    onSelectStage: () => engine.startShowcase(ui.getSelectedStage(), ui.getSelectedMode()),
+    onSelectMode: (mode) => {
+      if (mode === 'online_p2p') void openNetwork();
+      else {
+        closeNetwork();
+        ui.resetLobby();
+      }
+    },
+    onStartMatch: (stageId, mode) => {
+      const stage = STAGES.find((candidate) => candidate.id === stageId);
+      if (!stage || mode === 'online_p2p') return;
+      if (mode === 'versus_2p' ? stage.isTutorial : stageId > save.getData().unlockedStage) return;
+      engine.startMatch(stage, mode, save.getComputedStats());
+      ui.showPlaying();
+      root.focus({ preventScroll: true });
+    },
+    onStep: (role, action) => play({ kind: 'step', action }, role),
+    onAttack: (role) => play({ kind: 'attack' }, role),
+    onSwitchWeapon: (role) => play({ kind: 'switch_weapon' }, role),
+    onUseItem: (role, slot) => play({ kind: 'use_item', slot }, role),
+    onTogglePause: () => {
+      if (engine.isRunning() && !engine.getOnlineContext()) engine.setPaused(!engine.isPaused());
+    },
+    onReturnMenu: () => {
+      void network?.leaveMatch();
+      showMenu();
+    },
+    onCreateOnlineRoom: (name, stageId, role) => { void network?.createPublicRoom(name, stageId, role); },
+    onCancelOnlineRoom: () => { void network?.cancelHostedRoom(); },
+    onJoinOnlineRoom: (room, name) => { void network?.joinPublicRoom(room, name); },
+    onToggleMute: () => {
+      const muted = !sound.isMuted();
+      sound.setMuted(muted);
+      save.setMuted(muted);
+      ui.refresh();
+    },
+    onPurchaseUpgrade: (id) => {
+      if (save.purchaseUpgrade(id)) {
+        sound.playUpgrade();
+        ui.refresh();
+      }
+    },
+    onResetSave: () => {
+      save.resetProgress();
+      sound.setMuted(false);
+      const mode = ui.getSelectedMode();
+      const stage = mode === 'online_p2p' || mode === 'versus_2p' ? STAGES[1] : STAGES[0];
+      ui.showMenu(stage.id);
+      engine.startShowcase(stage, ui.getSelectedMode());
+    },
+  });
 
-// ==================== Keyboard & Mouse Controls ====================
+  const engine = new GameEngine(canvas, sound, {
+    onHudUpdate: (snapshot) => ui.updateHud(snapshot),
+    onNetStateEmit: (snapshot) => network?.sendStateSnapshot(snapshot),
+    onMatchEnd: (summary) => {
+      if (engine.getOnlineContext()?.isHost) network?.sendMatchEnd(summary);
+      save.addCurrency(summary.goldEarned, summary.stonesEarned);
+      if (summary.won && summary.mode !== 'online_p2p' && summary.mode !== 'versus_2p') {
+        if (summary.stageId === 0) save.recordTutorialClear(summary.mode === 'campaign_p1' ? 'p1' : 'p2');
+        else summary.newlyUnlockedStage = save.recordStageClear(summary.stageId, summary.elapsedSec, LAST_STAGE);
+      }
+      ui.showResult(summary);
+    },
+  });
+  engine.startShowcase(ui.getSelectedStage(), ui.getSelectedMode());
+  window.addEventListener('pagehide', closeNetwork);
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted && ui.getSelectedMode() === 'online_p2p') {
+      ui.resetLobby();
+      showMenu();
+      void openNetwork();
+    }
+  });
 
-window.addEventListener('keydown', (e) => {
-  if (e.repeat) return;
-  if (!engine.isRunning()) return;
+  const straight = { kind: 'step', action: 'straight' } as const;
+  const turn = { kind: 'step', action: 'turn' } as const;
+  const attack = { kind: 'attack' } as const;
+  const weapon = { kind: 'switch_weapon' } as const;
+  const item = { kind: 'use_item' } as const;
+  const actions: Record<string, RemoteActionPayload> = {
+    KeyD: straight, ArrowRight: straight, ArrowUp: straight, Space: straight,
+    KeyA: turn, ArrowLeft: turn, ShiftLeft: turn, ShiftRight: turn,
+    KeyF: attack, KeyE: attack, KeyJ: attack, KeyQ: weapon,
+    Digit1: { ...item, slot: 0 }, Digit2: { ...item, slot: 1 }, Digit3: { ...item, slot: 2 },
+    KeyR: item, KeyK: item,
+  };
+  const splitP1: Record<string, RemoteActionPayload> = {
+    KeyD: straight, KeyA: turn, KeyW: attack, KeyQ: weapon, KeyS: item,
+  };
+  const splitP2: Record<string, RemoteActionPayload> = {
+    ArrowRight: straight, KeyL: straight, ArrowLeft: turn, KeyJ: turn,
+    ArrowUp: attack, KeyI: attack, KeyM: weapon, Slash: weapon, ArrowDown: item, KeyK: item,
+  };
 
-  // Ignore keyboard shortcuts if focus is inside an input field
-  const tag = (document.activeElement as HTMLElement | null)?.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-
-  const mode: GameMode = engine.getMode();
-
-  if (e.code === 'Escape') {
-    if (mode !== 'online_p2p') {
+  window.addEventListener('keydown', (event) => {
+    if (event.repeat || !engine.isRunning() || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+    const code = event.code;
+    if ((code === 'KeyP' || code === 'Escape') && !engine.getOnlineContext()) {
+      event.preventDefault();
       engine.setPaused(!engine.isPaused());
+      return;
     }
-    return;
-  }
-  if (engine.isPaused()) return;
+    if (engine.isPaused() || (code === 'Space' && event.target instanceof HTMLButtonElement)) return;
+    const split = engine.getMode() === 'versus_2p';
+    const action = split ? splitP1[code] ?? splitP2[code] : actions[code];
+    if (!action) return;
+    event.preventDefault();
+    play(action, split ? (splitP1[code] ? 'p1' : 'p2') : localRole());
+  });
 
-  if (mode === 'versus_2p') {
-    // Player 1 (Left Split-Screen, Chaser)
-    switch (e.code) {
-      case 'KeyD':
-        engine.handleStepInput('p1', 'straight');
-        return;
-      case 'KeyA':
-        engine.handleStepInput('p1', 'turn');
-        return;
-      case 'KeyW':
-        engine.handleAttackInput('p1');
-        return;
-      case 'KeyQ':
-        engine.handleSwitchWeapon('p1');
-        return;
-      case 'KeyS':
-        engine.handleUseItem('p1');
-        return;
-    }
-    // Player 2 (Right Split-Screen, Leader)
-    switch (e.code) {
-      case 'ArrowRight':
-      case 'KeyL':
-        e.preventDefault();
-        engine.handleStepInput('p2', 'straight');
-        return;
-      case 'ArrowLeft':
-      case 'KeyJ':
-        e.preventDefault();
-        engine.handleStepInput('p2', 'turn');
-        return;
-      case 'ArrowUp':
-      case 'KeyI':
-        e.preventDefault();
-        engine.handleAttackInput('p2');
-        return;
-      case 'KeyM':
-      case 'Slash':
-        engine.handleSwitchWeapon('p2');
-        return;
-      case 'ArrowDown':
-      case 'KeyK':
-        e.preventDefault();
-        engine.handleUseItem('p2');
-        return;
-    }
-    return;
-  }
-
-  // Single-player Campaign OR Online P2P Full-Screen View
-  const online = engine.getOnlineContext();
-  const role: PlayerRole = online ? online.localRole : mode === 'campaign_p1' ? 'p1' : 'p2';
-  switch (e.code) {
-    case 'KeyD':
-    case 'ArrowRight':
-    case 'ArrowUp':
-    case 'Space':
-      e.preventDefault();
-      dispatchPlayerAction(role, 'step_straight');
-      break;
-    case 'KeyA':
-    case 'ArrowLeft':
-    case 'ShiftLeft':
-    case 'ShiftRight':
-      e.preventDefault();
-      dispatchPlayerAction(role, 'step_turn');
-      break;
-    case 'KeyF':
-    case 'KeyE':
-    case 'KeyJ':
-      dispatchPlayerAction(role, 'attack');
-      break;
-    case 'KeyQ':
-    case 'Tab':
-      e.preventDefault();
-      dispatchPlayerAction(role, 'switch_weapon');
-      break;
-    case 'Digit1':
-      dispatchPlayerAction(role, 'use_item', 0);
-      break;
-    case 'Digit2':
-      dispatchPlayerAction(role, 'use_item', 1);
-      break;
-    case 'Digit3':
-      dispatchPlayerAction(role, 'use_item', 2);
-      break;
-    case 'KeyR':
-    case 'KeyK':
-      dispatchPlayerAction(role, 'use_item');
-      break;
-  }
-});
-
-// Mouse click combat shortcuts on 3D canvas (Left click = fire weapon, Right click = use sabotage item)
-canvas.addEventListener('mousedown', (e) => {
-  if (!engine.isRunning() || engine.isPaused()) return;
-  const mode = engine.getMode();
-  if (mode === 'versus_2p') return;
-  const online = engine.getOnlineContext();
-  const role: PlayerRole = online ? online.localRole : mode === 'campaign_p1' ? 'p1' : 'p2';
-  if (e.button === 0) {
-    dispatchPlayerAction(role, 'attack');
-  } else if (e.button === 2) {
-    dispatchPlayerAction(role, 'use_item');
-  }
-});
-
-canvas.addEventListener('contextmenu', (e) => {
-  if (engine.isRunning()) e.preventDefault();
-});
-
-// ==================== Mobile Viewport & Zoom Lock ====================
-
-// Block iOS Safari pinch-zoom gestures
-document.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
-document.addEventListener('gesturechange', (e) => e.preventDefault(), { passive: false });
-document.addEventListener('gestureend', (e) => e.preventDefault(), { passive: false });
-
-// Block double-tap zoom during rapid button tapping on mobile browsers
-document.addEventListener(
-  'dblclick',
-  (e) => {
-    const tag = (e.target as HTMLElement | null)?.tagName;
-    if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
-      e.preventDefault();
-    }
-  },
-  { passive: false }
-);
-
-let lastTouchEndTime = 0;
-document.addEventListener(
-  'touchend',
-  (e) => {
-    const target = e.target as HTMLElement | null;
-    if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') return;
-    // During active gameplay (where controls use pointerdown) or on non-menu surfaces, block rapid double-tap zoom
-    const isMenuClickTarget = !engine.isRunning() && Boolean(target?.closest('button'));
-    if (isMenuClickTarget) return;
-    const now = performance.now();
-    if (now - lastTouchEndTime <= 320) {
-      e.preventDefault();
-    }
-    lastTouchEndTime = now;
-  },
-  { passive: false }
-);
-
-// Prevent multi-touch pinch zoom while still allowing multi-finger rapid button taps
-document.addEventListener(
-  'touchmove',
-  (e) => {
-    if (e.touches.length > 1) {
-      e.preventDefault();
-    }
-  },
-  { passive: false }
-);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && engine.isRunning() && !engine.getOnlineContext()) engine.setPaused(true);
+  });
+  canvas.addEventListener('mousedown', (event) => {
+    if (!engine.isRunning() || engine.isPaused() || engine.getMode() === 'versus_2p') return;
+    event.preventDefault();
+    root.focus({ preventScroll: true });
+    if (event.button === 0) play(attack);
+    if (event.button === 2) play(item);
+  });
+  canvas.addEventListener('contextmenu', (event) => {
+    if (engine.isRunning()) event.preventDefault();
+  });
+}

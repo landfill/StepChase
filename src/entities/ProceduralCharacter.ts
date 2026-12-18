@@ -170,6 +170,8 @@ export class ProceduralCharacter {
 
   // Reusable vectors
   private tmpFootWorld = new THREE.Vector3();
+  private rightOffset = new THREE.Vector3();
+  private leftOffset = new THREE.Vector3();
   private tmpHipWorld = new THREE.Vector3();
   private tmpLocalTarget = new THREE.Vector3();
   private invYawQuat = new THREE.Quaternion();
@@ -900,6 +902,8 @@ export class ProceduralCharacter {
 
     // Vector from hip to target foot in character local space
     this.tmpLocalTarget.copy(footWorldPos).sub(this.tmpHipWorld);
+    // The IK target is the ankle. Leave the rounded boot sole resting on the tread.
+    this.tmpLocalTarget.y += this.style === 'hunter' ? 0.129 : 0.11;
     this.invYawQuat.setFromAxisAngle(this.upAxis, this.currentYaw);
     this.tmpLocalTarget.applyQuaternion(this.invYawQuat);
 
@@ -988,7 +992,7 @@ export class ProceduralCharacter {
     const hop = wasStepping ? Math.sin(p * Math.PI) * (this.style === 'hunter' ? 0.19 : 0.16) : 0;
     const breath = Math.sin(this.idleTime * 4.2) * 0.022;
     const stumbleDrop = this.stumbleTimer > 0 ? Math.abs(Math.sin(this.idleTime * 22)) * -0.09 : 0;
-    this.pelvis.position.y = this.dims.hipHeight + hop + breath + stumbleDrop;
+    this.pelvis.position.y = this.dims.hipHeight + 0.085 + hop + breath + stumbleDrop;
 
     const strideSign = this.activeFoot === 'right' ? 1 : -1;
     const climbEnergy = wasStepping ? Math.sin(p * Math.PI) : 0;
@@ -1015,11 +1019,11 @@ export class ProceduralCharacter {
     const swingLeg = this.activeFoot === 'right' ? this.rightLeg : this.leftLeg;
     const stanceLeg = this.activeFoot === 'right' ? this.leftLeg : this.rightLeg;
 
-    const rightOffset = new THREE.Vector3(this.dims.hipOffsetX, 0, 0).applyAxisAngle(
+    const rightOffset = this.rightOffset.set(this.dims.hipOffsetX, 0, 0).applyAxisAngle(
       this.upAxis,
       -this.currentYaw
     );
-    const leftOffset = rightOffset.clone().negate();
+    const leftOffset = this.leftOffset.copy(rightOffset).negate();
 
     const swingLateral = swingLeg.side === 1 ? rightOffset : leftOffset;
     const stanceLateral = stanceLeg.side === 1 ? rightOffset : leftOffset;
@@ -1033,14 +1037,14 @@ export class ProceduralCharacter {
       this.tmpFootWorld.add(swingLateral);
       this.solveLegIK(swingLeg, this.tmpFootWorld);
 
-      const stanceFollow = p > 0.72 ? (p - 0.72) / 0.28 : 0;
-      this.tmpFootWorld.lerpVectors(this.fromPos, this.toPos, stanceFollow * 0.85);
-      this.tmpFootWorld.y += Math.sin(stanceFollow * Math.PI) * 0.14;
+      const stanceFollow = p > 0.42 ? (p - 0.42) / 0.58 : 0;
+      this.tmpFootWorld.lerpVectors(this.fromPos, this.toPos, stanceFollow * stanceFollow * (3 - 2 * stanceFollow));
+      this.tmpFootWorld.y += Math.sin(stanceFollow * Math.PI) * 0.29;
       this.tmpFootWorld.add(stanceLateral);
       this.solveLegIK(stanceLeg, this.tmpFootWorld);
     } else {
-      this.solveLegIK(this.leftLeg, this.worldPos.clone().add(leftOffset));
-      this.solveLegIK(this.rightLeg, this.worldPos.clone().add(rightOffset));
+      this.solveLegIK(this.leftLeg, this.tmpFootWorld.copy(this.worldPos).add(leftOffset));
+      this.solveLegIK(this.rightLeg, this.tmpFootWorld.copy(this.worldPos).add(rightOffset));
     }
 
     // 4. Counter-swinging Arms & 3D Weapon Aiming Animation

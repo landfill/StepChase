@@ -59,12 +59,12 @@ export class SkyAndClouds {
           float h = dir.y;
           vec3 col;
           if (h >= 0.0) {
-            float t1 = smoothstep(0.0, 0.35, h);
+            float t1 = smoothstep(-0.05, 0.34, h);
             float t2 = smoothstep(0.28, 0.92, h);
             col = mix(uHorizonColor, uMidColor, t1);
             col = mix(col, uTopColor, t2);
           } else {
-            float td = smoothstep(0.0, -0.55, h);
+            float td = smoothstep(0.0, 0.55, -h);
             col = mix(uHorizonColor, uHorizonColor * 0.76 + uMidColor * 0.24, td);
           }
           float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
@@ -73,6 +73,7 @@ export class SkyAndClouds {
           float disc = smoothstep(0.9965, 0.9988, sunDot) * 1.4;
           col += uSunColor * (halo + glow + disc);
           gl_FragColor = vec4(col, 1.0);
+          #include <colorspace_fragment>
         }
       `,
     });
@@ -98,12 +99,12 @@ export class SkyAndClouds {
     // 4. Hemisphere & Rim Light for smooth stylized character & stone shading
     this.hemiLight = new THREE.HemisphereLight(
       new THREE.Color(theme.ambientColor),
-      new THREE.Color(theme.skyHorizon),
-      1.15
+      new THREE.Color(theme.skyHorizon).lerp(new THREE.Color(theme.skyMid), 0.36),
+      1.48
     );
     scene.add(this.hemiLight);
 
-    this.rimLight = new THREE.DirectionalLight(new THREE.Color(theme.skyHorizon), 0.85);
+    this.rimLight = new THREE.DirectionalLight(new THREE.Color(theme.skyHorizon), 1.1);
     this.rimLight.position.set(-20, 14, 25);
     scene.add(this.rimLight);
 
@@ -123,7 +124,7 @@ export class SkyAndClouds {
         void main() {
           vUv = uv;
           vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-          vDist = length(position.xz);
+          vDist = length(position.xy);
           gl_Position = projectionMatrix * mvPos;
         }
       `,
@@ -167,6 +168,7 @@ export class SkyAndClouds {
           float edgeFade = 1.0 - smoothstep(75.0, 220.0, vDist);
           float alpha = clamp(0.48 + billow * 0.48, 0.0, 0.94) * edgeFade;
           gl_FragColor = vec4(col, alpha);
+          #include <colorspace_fragment>
         }
       `,
     });
@@ -243,7 +245,7 @@ export class SkyAndClouds {
 
   private buildSmoothCloudLayers(theme: StageTheme, stairNodes: StairNode[]): void {
     // Smooth high-segment spheres (NOT flat-shaded polyhedra) for soft painterly Ghibli/Zelda clouds!
-    const puffGeo = new THREE.SphereGeometry(1, 18, 14);
+    const puffGeo = new THREE.SphereGeometry(1, 16, 12);
     const cloudTopMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(theme.cloudTint),
       emissive: new THREE.Color(theme.cloudTint),
@@ -324,7 +326,7 @@ export class SkyAndClouds {
       const stepStride = Math.max(6, Math.floor(stairNodes.length / 26));
       for (let idx = 4; idx < stairNodes.length; idx += stepStride) {
         const node = stairNodes[idx];
-        const side = (idx / stepStride) % 2 === 0 ? 1 : -1;
+        const side = Math.floor(idx / stepStride) % 2 === 0 ? 1 : -1;
         // Perpendicular vector to stair direction
         const perpX = Math.cos(node.yaw);
         const perpZ = Math.sin(node.yaw);
@@ -359,7 +361,8 @@ export class SkyAndClouds {
     this.skyDome.position.copy(anchorPos);
 
     this.sunLight.position.copy(anchorPos).addScaledVector(this.sunDir, 42);
-    this.sunLight.target.position.copy(anchorPos).add(new THREE.Vector3(0, 4, 0));
+    this.sunLight.target.position.copy(anchorPos);
+    this.sunLight.target.position.y += 4;
     this.sunLight.target.updateMatrixWorld();
 
     // Lower cloud sea stays well below player (never rises near current stairs!)
