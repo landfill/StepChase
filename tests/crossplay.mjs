@@ -63,6 +63,9 @@ async function match(streetHosts) {
     await Promise.all(pages.map((page, i) =>
       page.locator('.hud-root .hud-pill').filter({ hasText: i ? hostName : guestName }).waitFor()
     ));
+    // The next authoritative snapshot must not replace the guest's role with the host's.
+    const guestRole = role === 'p1' ? '선두 P2' : '추격자 P1';
+    await guest.locator('.banner-toast').filter({ hasText: guestRole }).waitFor({ timeout: 12000 });
     console.log('Steps (host, guest)', await Promise.all(pages.map(climb)));
     await Promise.all(pages.map(page => page.waitForSelector('.result-status', { timeout: 90000 })));
     const { baseGold, baseStone } = stage.rewards;

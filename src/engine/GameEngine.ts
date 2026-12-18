@@ -29,6 +29,11 @@ import {
 import { ParticleSystem } from '../systems/ParticleSystem';
 import { SoundManager } from '../systems/SoundManager';
 
+const START_HINT: Record<PlayerRole, string> = {
+  p1: '추격자 P1 · 선두를 따라잡으세요!',
+  p2: '선두 P2 · 잡히기 전에 정상에 오르세요!',
+};
+
 interface PlayerRuntime {
   role: PlayerRole;
   character: ProceduralCharacter;
@@ -378,8 +383,7 @@ export class GameEngine {
     }
 
     this.snapCameras();
-    const roleLabel = ctx.localRole === 'p2' ? '선두(P2)' : '추격자(P1)';
-    this.showBanner(`🌐 온라인 대전 시작! 내 역할: ${roleLabel} vs ${ctx.opponentName}`, 'info', 3.2);
+    this.showBanner(START_HINT[ctx.localRole], 'info', 3.2);
     this.emitHud();
     if (ctx.isHost) {
       this.callbacks.onNetStateEmit?.(this.buildNetSnapshot());
@@ -419,7 +423,10 @@ export class GameEngine {
     this.lastGuestSnapshot = snap;
     this.elapsedSec = snap.elapsedSec;
     this.kills = snap.kills;
-    this.bannerText = snap.bannerText;
+    // Older hosts broadcast their own role and the guest's name to both players.
+    this.bannerText = typeof snap.bannerText === 'string' && snap.bannerText.startsWith('🌐 온라인 대전 시작!')
+      ? START_HINT[this.onlineCtx.localRole]
+      : snap.bannerText;
     this.bannerTone = snap.bannerTone;
 
     // Sync P1 & P2 animations
@@ -728,7 +735,10 @@ export class GameEngine {
       elapsedSec: this.elapsedSec,
       kills: this.kills,
       chaserEnraged: this.enrageTimer > 0,
-      bannerText: this.bannerText,
+      // Scene-Stage and older guests display the snapshot's banner verbatim.
+      bannerText: this.onlineCtx && this.bannerText === START_HINT[this.onlineCtx.localRole]
+        ? START_HINT[this.onlineCtx.localRole === 'p1' ? 'p2' : 'p1']
+        : this.bannerText,
       bannerTone: this.bannerTone,
       p1: {
         step: p1.step,
@@ -846,7 +856,7 @@ export class GameEngine {
       })),
       trapSteps: net.traps.map((t) => ({ step: Math.round(t.step), type: 'ice_trap' })),
       boulderSteps: net.boulders.map((b) => Math.round(b.step)),
-      bannerText: net.bannerText,
+      bannerText: this.bannerText,
       bannerTone: net.bannerTone,
       nextTurnHintP1: next1?.requiresTurn ? 'turn' : 'straight',
       nextTurnHintP2: next2?.requiresTurn ? 'turn' : 'straight',
