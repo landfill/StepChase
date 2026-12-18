@@ -1,8 +1,8 @@
 import {
   GameMode,
+  LobbyRoomAd,
   HudSnapshot,
   ItemType,
-  LobbyRoomAd,
   MatchSummary,
   PlayerRole,
   StageConfig,
@@ -29,7 +29,6 @@ export interface UIActions {
 }
 
 const NICK_STORAGE_KEY = 'stepchase_nickname_v1';
-const MOBILE_MEDIA_QUERY = '(max-width: 820px), (hover: none) and (pointer: coarse)';
 
 function loadNickname(): string {
   try {
@@ -58,6 +57,7 @@ function itemMeta(type: ItemType | null): { icon: string; name: string } {
 
 export class UIManager {
   private root: HTMLElement;
+  private focusRoot: HTMLElement;
   private stages: StageConfig[];
   private save: SaveManager;
   private actions: UIActions;
@@ -83,51 +83,60 @@ export class UIManager {
     root: HTMLElement,
     stages: StageConfig[],
     save: SaveManager,
-    actions: UIActions
+    actions: UIActions,
+    signal?: AbortSignal,
   ) {
     this.root = root;
     this.stages = stages;
     this.save = save;
     this.actions = actions;
-    this.setupResponsiveWatcher();
+    this.focusRoot = root.closest<HTMLElement>('.stepchase') ?? root;
+    this.isMobile = this.focusRoot.classList.contains('is-mobile');
     // Start on Stage 0 tutorial if the player hasn't completed the P2 tutorial yet
     this.selectedStageId = this.save.getData().clearedTutorials.p2 ? 1 : 0;
-    this.installDelegatedEvents();
+    this.installDelegatedEvents(signal);
     this.render();
   }
 
-  private setupResponsiveWatcher(): void {
-    const mq = window.matchMedia(MOBILE_MEDIA_QUERY);
-    const sync = (matches: boolean, shouldRender: boolean) => {
-      this.isMobile = matches;
-      document.documentElement.classList.toggle('is-mobile', matches);
-      if (matches && this.selectedMode === 'versus_2p') {
-        this.selectedMode = 'campaign_p2';
-        this.actions.onSelectMode('campaign_p2');
-      }
-      if (shouldRender) {
-        this.render();
-      }
-    };
+  setMobile(mobile: boolean): void {
+    if (this.isMobile === mobile) return;
+    this.isMobile = mobile;
+    if (this.screen === 'menu') this.normalizeMenuSelection();
+    this.render();
+  }
 
-    sync(mq.matches, false);
-    const onChange = (e: MediaQueryListEvent) => sync(e.matches, true);
-    if (typeof mq.addEventListener === 'function') {
-      mq.addEventListener('change', onChange);
-    } else if (typeof mq.addListener === 'function') {
-      mq.addListener(onChange);
+  private normalizeMenuSelection(): void {
+    // Resizing a running split match must not change its controls, retry or result.
+    if (this.isMobile && this.selectedMode === 'versus_2p') {
+      this.selectMode('campaign_p2');
+    } else if (this.selectedMode === 'online_p2p' || this.selectedMode === 'versus_2p') {
+      this.selectedStageId = Math.max(1, this.selectedStageId);
     }
+  }
+
+  private selectMode(mode: GameMode): void {
+    this.selectedMode = mode;
+    const data = this.save.getData();
+    if (mode === 'online_p2p' || mode === 'versus_2p') this.selectedStageId = Math.max(1, this.selectedStageId);
+    else if (!data.clearedTutorials[mode === 'campaign_p1' ? 'p1' : 'p2']) this.selectedStageId = 0;
+    else this.selectedStageId = Math.min(this.selectedStageId, data.unlockedStage);
+    this.actions.onSelectStage(this.selectedStageId);
+    this.actions.onSelectMode(mode);
   }
 
   showMenu(stageId?: number): void {
     if (stageId !== undefined) this.selectedStageId = stageId;
     this.screen = 'menu';
+    this.shopOpen = false;
+    this.normalizeMenuSelection();
+    this.lastHud = null;
     this.lastSummary = null;
     this.render();
   }
 
   showPlaying(): void {
     this.screen = 'playing';
+    this.lobbyNotice = null;
     this.shopOpen = false;
     this.lastSummary = null;
     this.render();
@@ -145,43 +154,45 @@ export class UIManager {
   }
 
   updateHud(snapshot: HudSnapshot): void {
-    const pauseChanged = this.lastHud?.paused !== snapshot.paused;
+    const previous = this.lastHud;
+    const layoutChanged = !previous || previous.paused !== snapshot.paused ||
+      previous.stage.id !== snapshot.stage.id || previous.mode !== snapshot.mode ||
+      previous.onlineInfo?.localRole !== snapshot.onlineInfo?.localRole ||
+      previous.p1Items.length !== snapshot.p1Items.length || previous.p2Items.length !== snapshot.p2Items.length;
     this.lastHud = snapshot;
-    if (this.screen === 'playing' && !this.shopOpen && (!snapshot.paused || pauseChanged)) {
-      this.render();
-    }
+    if (this.screen !== 'playing' || this.shopOpen) return;
+    if (layoutChanged || !this.root.querySelector('.hud-root')) this.render();
+    else if (!snapshot.paused) this.patchHud(snapshot);
   }
 
   updateLobbyState(rooms: LobbyRoomAd[], peerCount: number, connected: boolean): void {
-    this.publicRooms = rooms;
+    this.publicRooms = rooms.filter(room => this.stages.some(stage => !stage.isTutorial && stage.id === room.stageId));
     this.lobbyPeerCount = peerCount;
     this.lobbyConnected = connected;
-    if (this.screen === 'menu' && this.selectedMode === 'online_p2p') {
-      // Avoid stealing focus while the user is typing their nickname
-      if (document.activeElement?.id === 'online-nick-input') {
-        this.patchLobbyRoomsDom();
-      } else {
-        this.render();
-      }
-    }
+    this.patchLobbyRoomsDom();
   }
 
   setHostingRoom(ad: LobbyRoomAd | null): void {
+    if (!ad && this.hostingRoom && this.lobbyNotice?.tone === 'success') this.lobbyNotice = null;
     this.hostingRoom = ad;
-    if (this.screen === 'menu' && this.selectedMode === 'online_p2p') {
-      this.render();
+    if (ad) {
+      this.selectedStageId = ad.stageId;
+      this.preferredHostRole = ad.hostRole;
     }
+    if (this.screen === 'menu' && this.selectedMode === 'online_p2p') this.render();
   }
 
   showLobbyNotice(message: string, tone: 'info' | 'warn' | 'danger' | 'success'): void {
     this.lobbyNotice = { message, tone };
-    if (this.screen === 'menu') {
-      if (document.activeElement?.id === 'online-nick-input') {
-        this.patchLobbyRoomsDom();
-      } else {
-        this.render();
-      }
-    }
+    this.patchLobbyRoomsDom();
+  }
+
+  resetLobby(): void {
+    this.publicRooms = [];
+    this.lobbyConnected = false;
+    this.lobbyPeerCount = 0;
+    this.hostingRoom = null;
+    this.lobbyNotice = null;
   }
 
   getSelectedStage(): StageConfig {
@@ -196,25 +207,36 @@ export class UIManager {
     this.render();
   }
 
+  // Peer arrivals and notices should not interrupt a nickname edit, scroll or tap.
   private patchLobbyRoomsDom(): void {
-    const listWrap = this.root.querySelector<HTMLElement>('#online-room-list-wrap');
-    if (listWrap) {
-      listWrap.innerHTML = this.renderPublicRoomItems();
+    if (this.screen !== 'menu' || this.selectedMode !== 'online_p2p') return;
+    const list = this.root.querySelector<HTMLElement>('#online-room-list-wrap');
+    if (!list) return;
+
+    const items = this.renderPublicRoomItems();
+    if (this.fragments.get(list) !== items) {
+      this.fragments.set(list, items);
+      list.innerHTML = items;
     }
-    const statusDot = this.root.querySelector<HTMLElement>('#online-status-dot');
-    if (statusDot) {
-      statusDot.className = `lobby-dot ${this.lobbyConnected ? '' : 'connecting'}`;
-      statusDot.textContent = this.lobbyConnected
-        ? this.isMobile
-          ? `로비 연결됨 · ${this.lobbyPeerCount}명`
-          : `공개 로비 연결됨 · 접속자 ${this.lobbyPeerCount}명`
-        : this.isMobile
-          ? '로비 연결 중...'
-          : '공개 로비 연결 중...';
-    }
+    const createRoom = this.root.querySelector<HTMLButtonElement>('[data-action="create-online-room"]');
+    if (createRoom) createRoom.disabled = !this.lobbyConnected;
+    const count = this.root.querySelector<HTMLElement>('[data-room-count]')!;
+    count.textContent = `대기 방 ${this.publicRooms.length}`;
+    const status = this.root.querySelector<HTMLElement>('#online-status-dot')!;
+    status.classList.toggle('connecting', !this.lobbyConnected);
+    const label = this.isMobile ? '로비' : '공개 로비';
+    status.textContent = this.lobbyConnected
+      ? `${label} 연결됨 · ${this.isMobile ? '' : '접속자 '}${this.lobbyPeerCount}명`
+      : `${label} 연결 중...`;
+    const notice = this.root.querySelector<HTMLElement>('.lobby-notice')!;
+    notice.hidden = !this.lobbyNotice || (!!this.hostingRoom && this.lobbyNotice.tone === 'success');
+    notice.className = `lobby-notice ${this.lobbyNotice?.tone ?? ''}`;
+    const message = this.lobbyNotice?.message ?? '';
+    if (notice.textContent !== message) notice.textContent = message;
   }
 
   private render(): void {
+    const menuScroll = this.root.querySelector<HTMLElement>('.menu-overlay')?.scrollTop;
     const prevStrip = this.root.querySelector<HTMLElement>('.m-stage-strip');
     const prevStripScrollLeft = prevStrip ? prevStrip.scrollLeft : null;
     const prevShopList = this.root.querySelector<HTMLElement>('.m-shop-list');
@@ -222,7 +244,7 @@ export class UIManager {
 
     let html = '';
     if (this.screen === 'menu') {
-      html += this.isMobile ? this.renderMobileMenu() : this.renderMenu();
+      html += this.renderMenu();
     } else if (this.screen === 'playing' && this.lastHud) {
       html += this.renderHud(this.lastHud);
     } else if (this.screen === 'result' && this.lastSummary) {
@@ -234,7 +256,21 @@ export class UIManager {
       html += this.isMobile ? this.renderMobileShopModal() : this.renderShopModal();
     }
 
+    const active = this.root.ownerDocument.activeElement;
+    const focused = active instanceof HTMLButtonElement && this.root.contains(active) ? active : null;
     this.root.innerHTML = html;
+    if (this.screen === 'menu') {
+      this.patchLobbyRoomsDom();
+      if (menuScroll) this.root.querySelector<HTMLElement>('.menu-overlay')!.scrollTop = menuScroll;
+    }
+    if (this.lastHud && this.screen !== 'menu') this.patchHud(this.lastHud);
+    if (focused) {
+      const attrs = Array.from(focused.attributes).filter(({ name }) => name.startsWith('data-'));
+      const replacement = attrs.length
+        ? this.root.querySelector<HTMLElement>('button' + attrs.map(({ name, value }) => `[${name}="${CSS.escape(value)}"]`).join(''))
+        : null;
+      (replacement ?? this.focusRoot).focus({ preventScroll: true });
+    }
 
     if (prevShopScrollTop !== null && this.shopOpen) {
       const shopList = this.root.querySelector<HTMLElement>('.m-shop-list');
@@ -265,705 +301,400 @@ export class UIManager {
   }
 
   private renderPublicRoomItems(): string {
-    if (this.publicRooms.length === 0) {
-      if (this.isMobile) {
-        return `
-          <div class="empty-rooms">
-            대기 중인 공개 방이 없습니다.<br />
-            아래 버튼으로 방을 만들어 바로 대전하세요!
-          </div>
-        `;
-      }
+    if (!this.publicRooms.length) {
+      const empty = this.hostingRoom ? '다른 플레이어의 대기 방이 없습니다.' : '아직 대기 중인 공개 방이 없습니다.';
+      return `<div class="empty-rooms">${empty}</div>`;
+    }
+    return this.publicRooms.map(room => {
+      const stage = this.stages.find(s => s.id === room.stageId)!;
+      const guest = room.hostRole === 'p2' ? '추격자(P1)' : '선두(P2)';
+      const host = room.hostRole === 'p2' ? '선두(P2)' : '추격자(P1)';
       return `
-        <div class="empty-rooms">
-          현재 대기 중인 공개 방이 없습니다.<br />
-          위 <strong>[➕ 공개 방 만들기]</strong>를 누르면 다른 접속자 목록에 자동으로 노출됩니다!
-        </div>
-      `;
-    }
-
-    return this.publicRooms
-      .map((r) => {
-        const st = this.stages.find((s) => s.id === r.stageId);
-        const guestRoleLabel = r.hostRole === 'p2' ? '추격자(P1)' : '선두(P2)';
-        const hostRoleLabel = r.hostRole === 'p2' ? '선두(P2)' : '추격자(P1)';
-        return `
-          <div class="room-item">
-            <div class="room-item-info">
-              <strong>🎮 ${escapeHtml(r.hostName)}님의 방 · STAGE ${r.stageId} (${st?.name ?? ''})</strong>
-              <span>방장: ${hostRoleLabel} · 내가 <strong>${guestRoleLabel}</strong>로 참가</span>
-            </div>
-            <button class="join-btn" data-join-room-id="${escapeHtml(r.roomId)}">⚡ 바로 참가</button>
+        <div class="room-item">
+          <div class="room-item-info">
+            <strong>${escapeHtml(room.hostName)}님의 방</strong>
+            <span>STAGE ${stage.id} · ${stage.name}</span>
+            <span>방장 ${host} · 내 역할 ${guest}</span>
           </div>
-        `;
-      })
-      .join('');
+          <button class="join-btn" data-join-room-id="${escapeHtml(room.roomId)}">바로 참가</button>
+        </div>`;
+    }).join('');
   }
 
-  private renderOnlineLobbyPanel(stage: StageConfig): string {
-    const noticeHtml = this.lobbyNotice
-      ? `<div class="lobby-notice ${this.lobbyNotice.tone}">${escapeHtml(this.lobbyNotice.message)}</div>`
-      : '';
-
-    const hostingHtml = this.hostingRoom
-      ? `
-        <div class="hosting-banner">
-          <div>
-            <div style="font-size:13.5px; font-weight:900; color:#d1fae5;">📡 공개 방 대기 중 — STAGE ${this.hostingRoom.stageId}</div>
-            <div style="font-size:11.5px; color:#cbd5e1; margin-top:2px;">내 역할: ${this.hostingRoom.hostRole === 'p2' ? '선두(P2)' : '추격자(P1)'} · 상대가 목록에서 클릭하면 즉시 시작됩니다!</div>
-          </div>
-          <button class="glass-btn" style="border-color:rgba(251,113,133,0.6); color:#fecdd3;" data-action="cancel-online-room">방 취소</button>
+  private renderOnlineLobbyPanel(stage: StageConfig, controls: string): string {
+    const mobile = this.isMobile;
+    const roleLabel = (role: PlayerRole) => role === 'p2'
+      ? (mobile ? '선두' : '선두 P2') : (mobile ? '추격자' : '추격자 P1');
+    const config = this.hostingRoom ? '' : `
+      <div class="lobby-config-row">
+        <input id="online-nick-input" class="nick-input" type="text" maxlength="14"
+          value="${escapeHtml(this.nickname)}" aria-label="닉네임" placeholder="닉네임" />
+        <div class="role-toggle" role="group" aria-label="방을 만들 때 맡을 역할">
+          ${(['p2', 'p1'] as const).map(role => `
+            <button class="${this.preferredHostRole === role ? 'active' : ''}" data-host-role="${role}"
+              aria-pressed="${this.preferredHostRole === role}">${roleLabel(role)}</button>`).join('')}
         </div>
-      `
-      : `
-        <button class="cta-start" data-action="create-online-room">
-          ➕ STAGE ${stage.id} 공개 방 만들기 (${this.preferredHostRole === 'p2' ? '선두 P2' : '추격자 P1'})
-        </button>
-      `;
-
+      </div>`;
+    const action = this.hostingRoom ? `
+      <div class="hosting-banner" role="status">
+        <div>
+          <strong>STAGE ${this.hostingRoom.stageId} 대기 중 · ${roleLabel(this.hostingRoom.hostRole)}</strong>
+          <span>상대가 입장하면 바로 시작됩니다.</span>
+        </div>
+        <button class="glass-btn" data-action="cancel-online-room">${mobile ? '취소' : '방 취소'}</button>
+      </div>` : `
+      <button class="cta-start" data-action="create-online-room" disabled>
+        STAGE ${stage.id} ${mobile ? '' : '공개 '}방 만들기 (${roleLabel(this.preferredHostRole)})
+      </button>`;
     return `
-      <div class="online-lobby-box">
+      <div class="online-lobby-box ${mobile ? 'm-online-panel' : ''}">
         <div class="lobby-status-row">
-          <span id="online-status-dot" class="lobby-dot ${this.lobbyConnected ? '' : 'connecting'}">
-            ${this.lobbyConnected ? `공개 로비 연결됨 · 접속자 ${this.lobbyPeerCount}명` : '공개 로비 연결 중...'}
-          </span>
-          <span class="phase-badge">P2P · 1인 풀스크린</span>
+          <span id="online-status-dot" class="lobby-dot"></span>
+          <span class="m-room-count" data-room-count></span>
         </div>
-
-        ${noticeHtml}
-
-        <div class="lobby-config-row">
-          <input
-            id="online-nick-input"
-            class="nick-input"
-            type="text"
-            maxlength="14"
-            value="${escapeHtml(this.nickname)}"
-            placeholder="닉네임 입력"
-          />
-          <div class="role-toggle" title="방 생성 시 내가 맡을 역할">
-            <button class="${this.preferredHostRole === 'p2' ? 'active' : ''}" data-host-role="p2">🚀 선두 P2</button>
-            <button class="${this.preferredHostRole === 'p1' ? 'active' : ''}" data-host-role="p1">🔥 추격자 P1</button>
-          </div>
-        </div>
-
-        ${hostingHtml}
-
-        <div style="font-size:12px; font-weight:800; color:#cbd5e1; margin-top:2px;">
-          📋 실시간 대기 중인 공개 방 (${this.publicRooms.length}개) — 클릭해서 즉시 참가
-        </div>
-        <div id="online-room-list-wrap" class="room-list">
-          ${this.renderPublicRoomItems()}
-        </div>
-
-        <div class="controls-legend" style="margin-bottom:0;">
-          <strong>온라인 조작 (1인 풀스크린):</strong>
-          <kbd>D</kbd>/<kbd>→</kbd>/<kbd>Space</kbd> 오르기 ·
-          <kbd>A</kbd>/<kbd>←</kbd>/<kbd>Shift</kbd> 방향 전환 ·
-          <kbd>F</kbd>/<kbd>좌클릭</kbd> 요격 ·
-          <kbd>Q</kbd> 무기교체 ·
-          <kbd>1~3</kbd>/<kbd>R</kbd>/<kbd>우클릭</kbd> 아이템
-        </div>
-      </div>
-    `;
-  }
-
-  private renderMobileOnlinePanel(stage: StageConfig): string {
-    const noticeHtml = this.lobbyNotice
-      ? `<div class="lobby-notice m-lobby-notice ${this.lobbyNotice.tone}">${escapeHtml(this.lobbyNotice.message)}</div>`
-      : '';
-
-    const actionHtml = this.hostingRoom
-      ? `
-        <div class="hosting-banner m-hosting-banner">
-          <div>
-            <div style="font-size:12.5px; font-weight:900; color:#d1fae5;">📡 STAGE ${this.hostingRoom.stageId} 대기 중 (${this.hostingRoom.hostRole === 'p2' ? '선두' : '추격자'})</div>
-            <div style="font-size:11px; color:#cbd5e1;">상대가 입장하면 바로 시작됩니다</div>
-          </div>
-          <button class="glass-btn m-cancel-btn" data-action="cancel-online-room">취소</button>
-        </div>
-      `
-      : `
-        <button class="cta-start m-cta" data-action="create-online-room">
-          ➕ STAGE ${stage.id} 방 만들기 (${this.preferredHostRole === 'p2' ? '선두' : '추격자'})
-        </button>
-      `;
-
-    return `
-      <div class="m-online-panel">
-        <div class="lobby-status-row">
-          <span id="online-status-dot" class="lobby-dot ${this.lobbyConnected ? '' : 'connecting'}">
-            ${this.lobbyConnected ? `로비 연결됨 · ${this.lobbyPeerCount}명` : '로비 연결 중...'}
-          </span>
-          <span class="m-room-count">대기 방 ${this.publicRooms.length}</span>
-        </div>
-
-        ${noticeHtml}
-
-        <div class="lobby-config-row">
-          <input
-            id="online-nick-input"
-            class="nick-input m-nick-input"
-            type="text"
-            maxlength="14"
-            value="${escapeHtml(this.nickname)}"
-            placeholder="닉네임"
-          />
-          <div class="role-toggle m-role-toggle">
-            <button class="${this.preferredHostRole === 'p2' ? 'active' : ''}" data-host-role="p2">🚀 선두</button>
-            <button class="${this.preferredHostRole === 'p1' ? 'active' : ''}" data-host-role="p1">🔥 추격자</button>
-          </div>
-        </div>
-
-        <div id="online-room-list-wrap" class="room-list m-room-list">
-          ${this.renderPublicRoomItems()}
-        </div>
-
-        ${actionHtml}
-      </div>
-    `;
-  }
-
-  private renderMobileMenu(): string {
-    const data = this.save.getData();
-    if (this.selectedMode === 'versus_2p') {
-      this.selectedMode = 'campaign_p2';
-    }
-    const isCampaign = this.selectedMode === 'campaign_p2' || this.selectedMode === 'campaign_p1';
-    const isChaserMode = this.selectedMode === 'campaign_p1';
-    const freeStagePick = this.selectedMode === 'online_p2p';
-
-    const visibleStages = this.stages.filter((s) => (s.isTutorial ? isCampaign : true));
-    if (!visibleStages.some((s) => s.id === this.selectedStageId)) {
-      this.selectedStageId = visibleStages[0]?.id ?? 1;
-    }
-    const stage = this.getSelectedStage();
-    const isTutorialSelected = Boolean(stage.isTutorial && isCampaign);
-
-    const stageChips = visibleStages
-      .map((s) => {
-        const selected = s.id === this.selectedStageId;
-        if (s.isTutorial) {
-          const roleCleared = isChaserMode ? data.clearedTutorials.p1 : data.clearedTutorials.p2;
-          return `
-            <button class="m-stage-chip tutorial-card ${selected ? 'selected' : ''}" data-stage-id="${s.id}">
-              <span class="m-chip-top">🎓 훈련 ${roleCleared ? '✅' : '추천'}</span>
-              <span class="m-chip-name">${isChaserMode ? '추격자' : '선두'} 튜토리얼</span>
-            </button>
-          `;
-        }
-
-        const locked = !freeStagePick && s.id > data.unlockedStage;
-        const cleared = data.clearedStages.includes(s.id);
-        const badge = locked ? '🔒' : s.descender.hasBoss ? '👑' : cleared ? '✅' : '';
-        return `
-          <button class="m-stage-chip ${selected ? 'selected' : ''} ${locked ? 'locked' : ''}" data-stage-id="${s.id}" ${locked ? 'disabled' : ''}>
-            <span class="m-chip-top">ST ${s.id} ${badge}</span>
-            <span class="m-chip-name">${s.name}</span>
-          </button>
-        `;
-      })
-      .join('');
-
-    const summaryTags: string[] = [
-      `<span class="mini-tag">🪙 ${stage.rewards.baseGold}+</span>`,
-      `<span class="mini-tag">💎 ${stage.rewards.baseStone}+</span>`,
-    ];
-    if (isTutorialSelected) {
-      summaryTags.push(`<span class="mini-tag tut-rec">5단계 실전 연습</span>`);
-    } else {
-      if (stage.descender.hasBoss) summaryTags.push(`<span class="mini-tag boss">보스전</span>`);
-      else if (stage.descender.enabled) summaryTags.push(`<span class="mini-tag">상단 몹</span>`);
-      if (stage.itemsEnabled) summaryTags.push(`<span class="mini-tag">아이템</span>`);
-      if (stage.chaser.enrageTriggerProgress !== null) summaryTags.push(`<span class="mini-tag">광폭화</span>`);
-    }
-
-    const bodyContent =
-      this.selectedMode === 'online_p2p'
-        ? this.renderMobileOnlinePanel(stage)
-        : `
-          <div class="m-stage-summary">
-            <div class="m-summary-row">
-              <strong class="m-summary-title">
-                ${isTutorialSelected ? `🎓 ${isChaserMode ? '추격자' : '선두'} 훈련장` : `STAGE ${stage.id} · ${stage.name}`}
-              </strong>
-              <span class="m-summary-goal">🏁 ${stage.targetSteps}칸</span>
-            </div>
-            <div class="stage-tags">${summaryTags.join('')}</div>
-          </div>
-
-          <button class="cta-start m-cta" data-action="start-match">
-            ${isTutorialSelected ? '🎓 튜토리얼 바로 시작' : `▶ STAGE ${stage.id} 시작`}
-          </button>
-        `;
-
-    return `
-      <div class="menu-overlay mobile-menu">
-        <div class="m-top-bar">
-          <div class="brand-title m-brand-title">STEP CHASE</div>
-          <div class="m-top-actions">
-            <div class="currency-pill m-currency currency-gold">🪙 ${data.gold.toLocaleString()}</div>
-            <div class="currency-pill m-currency currency-stone">💎 ${data.stones}</div>
-            <button class="glass-btn accent-shop m-top-btn" data-action="open-shop">⚒️ 강화</button>
-            <button class="glass-btn m-top-btn m-icon-only" data-action="toggle-mute" aria-label="사운드 전환">${data.muted ? '🔇' : '🔊'}</button>
-          </div>
-        </div>
-
-        <div class="m-dock">
-          <div class="m-mode-tabs">
-            <button class="m-mode-tab ${this.selectedMode === 'campaign_p2' ? 'active' : ''}" data-mode="campaign_p2">🚀 선두</button>
-            <button class="m-mode-tab ${this.selectedMode === 'campaign_p1' ? 'active' : ''}" data-mode="campaign_p1">🔥 추격자</button>
-            <button class="m-mode-tab ${this.selectedMode === 'online_p2p' ? 'active' : ''}" data-mode="online_p2p">🌐 온라인</button>
-          </div>
-
-          <div class="m-stage-strip">${stageChips}</div>
-
-          ${bodyContent}
-        </div>
-      </div>
-    `;
+        <div class="lobby-notice" role="status" hidden></div>
+        ${config}
+        ${mobile ? '' : action}
+        <div id="online-room-list-wrap" class="room-list ${mobile ? 'm-room-list' : ''}"></div>
+        ${mobile ? action : controls}
+      </div>`;
   }
 
   private renderMenu(): string {
     const data = this.save.getData();
-    const isCampaign = this.selectedMode === 'campaign_p2' || this.selectedMode === 'campaign_p1';
-    const isChaserMode = this.selectedMode === 'campaign_p1';
-    const freeStagePick = this.selectedMode === 'versus_2p' || this.selectedMode === 'online_p2p';
-
-    const visibleStages = this.stages.filter((s) => (s.isTutorial ? isCampaign : true));
-    if (!visibleStages.some((s) => s.id === this.selectedStageId)) {
-      this.selectedStageId = visibleStages[0]?.id ?? 1;
-    }
+    const online = this.selectedMode === 'online_p2p';
+    const split = this.selectedMode === 'versus_2p';
+    const freeStagePick = online || split;
+    const chasing = this.selectedMode === 'campaign_p1';
     const stage = this.getSelectedStage();
+    const trained = data.clearedTutorials[chasing ? 'p1' : 'p2'];
+    const modes = [
+      ['campaign_p2', '선두', 'P2'],
+      ['campaign_p1', '추격자', 'P1'],
+      ['online_p2p', '온라인', '1 VS 1'],
+      ...(this.isMobile ? [] : [['versus_2p', '로컬', '2P']]),
+    ].map(([mode, title, subtitle]) => `
+      <button class="mode-tab ${mode === this.selectedMode ? 'active' : ''}" data-mode="${mode}" aria-pressed="${mode === this.selectedMode}">
+        ${title}<small>${subtitle}</small>
+      </button>`).join('');
 
-    const stageCards = visibleStages
-      .map((s) => {
-        if (s.isTutorial) {
-          const roleCleared = isChaserMode ? data.clearedTutorials.p1 : data.clearedTutorials.p2;
-          const selected = s.id === this.selectedStageId;
-          const tutTitle = isChaserMode ? '추격자 헌터 훈련장' : '선두 레인저 훈련장';
-          return `
-            <button class="stage-card tutorial-card ${selected ? 'selected' : ''}" data-stage-id="${s.id}">
-              <div class="stage-num">🎓 STAGE 0 · TUTORIAL</div>
-              <div class="stage-name">${tutTitle}</div>
-              <div class="stage-tags">
-                ${roleCleared ? `<span class="mini-tag clear">훈련 완료 ✅</span>` : `<span class="mini-tag tut-rec">입문 추천</span>`}
-                <span class="mini-tag">조작·요격·아이템</span>
-              </div>
-            </button>
-          `;
-        }
-
-        const locked = !freeStagePick && s.id > data.unlockedStage;
-        const cleared = data.clearedStages.includes(s.id);
-        const best = data.bestTimes[s.id];
-        const selected = s.id === this.selectedStageId;
-        return `
-          <button class="stage-card ${selected ? 'selected' : ''} ${locked ? 'locked' : ''}" data-stage-id="${s.id}" ${locked ? 'disabled' : ''}>
-            <div class="stage-num">STAGE ${s.id} ${locked ? '🔒' : ''}</div>
-            <div class="stage-name">${s.name}</div>
-            <div class="stage-tags">
-              ${cleared ? `<span class="mini-tag clear">클리어${best ? ` ${best}s` : ''}</span>` : ''}
-              ${s.descender.hasBoss ? `<span class="mini-tag boss">보스전</span>` : ''}
-              ${s.descender.enabled && !s.descender.hasBoss ? `<span class="mini-tag">상단 몹</span>` : ''}
-              ${s.itemsEnabled ? `<span class="mini-tag">아이템</span>` : ''}
-              ${s.chaser.enrageTriggerProgress !== null ? `<span class="mini-tag">광폭화</span>` : ''}
-            </div>
-          </button>
-        `;
-      })
-      .join('');
-
-    const controlsHtml =
-      this.selectedMode === 'versus_2p'
-        ? `
-          <div><strong>P1 (좌측 · 추격자):</strong> <kbd>D</kbd> 오르기 · <kbd>A</kbd> 방향 전환 · <kbd>W</kbd> 요격 · <kbd>Q</kbd> 무기교체 · <kbd>S</kbd> 아이템</div>
-          <div><strong>P2 (우측 · 선두):</strong> <kbd>→</kbd> 오르기 · <kbd>←</kbd> 방향 전환 · <kbd>↑</kbd> 요격 · <kbd>M</kbd> 무기교체 · <kbd>↓</kbd> 아이템</div>
-        `
-        : `
-          <div><strong>등반 조작:</strong> <kbd>D</kbd> / <kbd>→</kbd> / <kbd>Space</kbd> 오르기(직진) · <kbd>A</kbd> / <kbd>←</kbd> / <kbd>Shift</kbd> 방향 전환</div>
-          <div><strong>전투·전술:</strong> <kbd>F</kbd> / <kbd>E</kbd> / <kbd>좌클릭</kbd> 원거리 요격 · <kbd>Q</kbd> 무기 전환 · <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> / <kbd>R</kbd> / <kbd>우클릭</kbd> 방해 아이템</div>
-        `;
-
-    const isTutorialSelected = Boolean(stage.isTutorial && isCampaign);
-    const briefingTitle = isTutorialSelected
-      ? isChaserMode
-        ? '추격자(P1) 헌터 훈련장'
-        : '선두(P2) 레인저 훈련장'
-      : stage.name;
-    const briefingSub = isTutorialSelected
-      ? isChaserMode
-        ? '추격자 전용 5단계 실전 튜토리얼 — 하단 몹을 방해 아이템으로 저지하고 선두(P2)를 따라잡는 법을 익힙니다.'
-        : '선두 전용 5단계 실전 튜토리얼 — 기본 등반, 원거리 돌팔매/관통 화살 요격, 방해 아이템 견제를 익힙니다.'
-      : stage.subtitle;
-    const curriculumHtml = isTutorialSelected
-      ? isChaserMode
-        ? `
-          <div class="curriculum-list">
-            <div><strong>🎓 추격자(P1) 5단계 훈련 커리큘럼</strong></div>
-            <div>1. 고속 등반 & 방향 전환 리듬 · 2. 굴러가는 바위로 하단 몹 넉백</div>
-            <div>3. 빙판 함정 설치 둔화 · 4. 무기 전환 & 전방 몹 요격 · 5. 선두(P2) 제압 완주</div>
+    const cards = this.stages.filter(s => !freeStagePick || !s.isTutorial).map(s => {
+      const locked = !freeStagePick && s.id > data.unlockedStage;
+      const selected = s.id === stage.id;
+      const cleared = s.isTutorial ? trained : data.clearedStages.includes(s.id);
+      const badge = locked ? '<span class="stage-lock" aria-label="잠김"></span>'
+        : cleared ? '<span class="stage-clear" aria-label="완료">✓</span>' : '';
+      const title = s.isTutorial ? (chasing ? '추격 훈련' : '선두 훈련') : s.name;
+      return `
+        <button class="stage-card m-stage-chip ${selected ? 'selected' : ''}" data-stage-id="${s.id}"
+          aria-pressed="${selected}" ${locked || (online && this.hostingRoom && !selected) ? 'disabled' : ''}>
+          <span class="stage-num">${s.isTutorial ? 'TRAINING' : 'STAGE ' + String(s.id).padStart(2, '0')}${badge}</span>
+          <span class="stage-name">${title}</span>
+        </button>`;
+    }).join('');
+    const objective = split
+      ? '한 키보드로 겨루세요. P1은 선두를 잡고, P2는 정상에 오르세요.'
+      : chasing ? '적에게 잡히기 전에 선두를 따라잡으세요.' : '추격자를 따돌리고 정상까지 오르세요.';
+    const mission = stage.isTutorial
+      ? '다섯 단계로 오르기와 전투를 익힙니다.'
+      : this.isMobile || split ? stage.subtitle.split(' — ').pop() : stage.tutorialHint;
+    const best = data.bestTimes[stage.id];
+    const action = stage.isTutorial
+      ? `${chasing ? '추격자' : '선두'} 튜토리얼 시작`
+      : `STAGE ${stage.id} 시작`;
+    const controls = split ? `
+      <div class="split-controls">
+        ${this.renderSplitKeys('p1')}
+        ${this.renderSplitKeys('p2')}
+      </div>` : `
+      <div class="race-keys">
+        <span><kbd>A</kbd> 방향 전환</span><span><kbd>D</kbd> 오르기</span>
+        <span><kbd>F</kbd> 요격</span><span><kbd>Q</kbd> 무기 교체</span><span><kbd>1–3</kbd> 아이템</span>
+      </div>`;
+    const briefing = online
+      ? this.renderOnlineLobbyPanel(stage, controls)
+      : `
+        <div class="mission">
+          <div class="mission-heading">
+            <strong>${stage.isTutorial ? (chasing ? '추격자 훈련장' : '선두 훈련장') : stage.name}</strong>
+            <span>${stage.targetSteps}칸${best ? ` · 최고 기록 ${best}초` : ''}</span>
           </div>
-        `
-        : `
-          <div class="curriculum-list">
-            <div><strong>🎓 선두(P2) 5단계 훈련 커리큘럼</strong></div>
-            <div>1. 기본 오르기 & 방향 전환 · 2. 돌팔매 원거리 요격</div>
-            <div>3. 관통 화살 전환·일렬 요격 · 4. 바위/함정으로 추격자 견제 · 5. 정상 등정 완주</div>
+          <p>${objective} <span>${mission}</span></p>
+          <div class="mission-rewards">
+            ${split ? '왼쪽 화면은 P1, 오른쪽 화면은 P2입니다.' : `기본 보상 <b>${stage.rewards.baseGold} G</b> <b>${stage.rewards.baseStone} 스톤</b>`}
+            ${stage.descender.hasBoss ? '<em>보스전</em>' : ''}
           </div>
-        `
-      : `<div class="hint-box">💡 ${stage.tutorialHint}</div>`;
-
-    const rightPanelContent =
-      this.selectedMode === 'online_p2p'
-        ? this.renderOnlineLobbyPanel(stage)
-        : `
-          <div class="briefing-header">
-            <span class="phase-badge">${isTutorialSelected ? (isChaserMode ? 'STAGE 0 · P1 TUTORIAL' : 'STAGE 0 · P2 TUTORIAL') : stage.phaseTag}</span>
-            <span style="font-size:12px; color:#fde047; font-weight:700;">보상 🪙${stage.rewards.baseGold}+ · 💎${stage.rewards.baseStone}+</span>
-          </div>
-          <div class="briefing-title">${briefingTitle}</div>
-          <div class="briefing-sub">${briefingSub}</div>
-
-          <div class="briefing-stats">
-            <div class="stat-chip">
-              <span>목표 고도</span>
-              <strong>${stage.targetSteps} 계단</strong>
-            </div>
-            <div class="stat-chip">
-              <span>하단 추격 몹</span>
-              <strong>${stage.chaser.count}체 ${stage.chaser.enrageTriggerProgress !== null ? '(광폭)' : ''}</strong>
-            </div>
-            <div class="stat-chip">
-              <span>상단 하강 몹</span>
-              <strong>${isTutorialSelected ? '훈련 표적 스폰' : stage.descender.hasBoss ? '보스 + 웨이브' : stage.descender.enabled ? `HP ${stage.descender.baseHp} · ${stage.descender.waveSize}연속` : '없음'}</strong>
-            </div>
-          </div>
-
-          ${curriculumHtml}
-          <div class="controls-legend">${controlsHtml}</div>
-
-          <button class="cta-start" data-action="start-match">
-            ${isTutorialSelected ? `🎓 ${isChaserMode ? '추격자' : '선두'} 튜토리얼 시작하기` : `▶ STAGE ${stage.id} 출격하기`}
-          </button>
-        `;
+        </div>
+        ${this.isMobile ? '' : controls}
+        <button class="cta-start" data-action="start-match">${action} <span aria-hidden="true">▶</span></button>`;
 
     return `
-      <div class="menu-overlay">
+      <div class="menu-overlay ${this.isMobile ? 'mobile-menu' : ''} ${online ? 'is-online' : ''}">
         <div class="top-bar">
-          <div class="brand">
-            <div class="brand-title">STEP CHASE</div>
-            <div class="brand-sub">3D 멀티플레이어 무한의 계단 추격전 · 구름 위 천공 공방 레이싱</div>
-          </div>
+          <h1 class="brand-title"><span>STEP</span> CHASE</h1>
           <div class="top-actions">
-            <div class="currency-pill currency-gold">🪙 ${data.gold.toLocaleString()} G</div>
-            <div class="currency-pill currency-stone">💎 ${data.stones} 스톤</div>
-            <button class="glass-btn accent-shop" data-action="open-shop">⚒️ 아이템 강화 상점</button>
-            <button class="glass-btn" data-action="toggle-mute">${data.muted ? '🔇 음소거' : '🔊 사운드 ON'}</button>
+            <div class="currency-pill currency-gold">${data.gold.toLocaleString()} G</div>
+            <div class="currency-pill currency-stone">${data.stones} 스톤</div>
+            <button class="glass-btn accent-shop" data-action="open-shop">${this.isMobile ? '강화' : '강화 상점'}</button>
+            <button class="glass-btn audio-toggle" data-action="toggle-mute" aria-label="사운드 전환" aria-pressed="${!data.muted}">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 9h4l5-4v14l-5-4H3zM${data.muted ? '16 9l6 6m0-6-6 6' : '16 9q3 3 0 6m3-9q6 6 0 12'}"/>
+              </svg>
+            </button>
           </div>
         </div>
-
-        <div class="menu-main">
-          <div class="panel-card">
-            <div class="mode-tabs">
-              <button class="mode-tab ${this.selectedMode === 'campaign_p2' ? 'active' : ''}" data-mode="campaign_p2">
-                <strong>🚀 선두 도전 (P2)</strong>
-                <span>정상 등정 · 요격 · 견제</span>
-              </button>
-              <button class="mode-tab ${this.selectedMode === 'campaign_p1' ? 'active' : ''}" data-mode="campaign_p1">
-                <strong>🔥 추격자 도전 (P1)</strong>
-                <span>하단 몹 회피 · 추격</span>
-              </button>
-              <button class="mode-tab ${this.selectedMode === 'online_p2p' ? 'active' : ''}" data-mode="online_p2p">
-                <strong>🌐 온라인 2인 대전</strong>
-                <span>공개 방 목록 · 클릭 참가</span>
-              </button>
-              <button class="mode-tab ${this.selectedMode === 'versus_2p' ? 'active' : ''}" data-mode="versus_2p">
-                <strong>⚔️ 로컬 분할화면</strong>
-                <span>한 PC 2인 대전</span>
-              </button>
-            </div>
-            <div class="stage-grid">${stageCards}</div>
-          </div>
-
-          <div class="panel-card">
-            ${rightPanelContent}
-          </div>
+        <div class="start-panel">
+          <div class="mode-tabs">${modes}</div>
+          <div class="stage-grid ${this.isMobile ? 'm-stage-strip' : ''}">${cards}</div>
+          ${briefing}
         </div>
-      </div>
-    `;
+      </div>`;
   }
 
-  private renderHud(h: HudSnapshot): string {
-    const is2PSplit = h.mode === 'versus_2p';
-    const isOnline = h.mode === 'online_p2p' && Boolean(h.onlineInfo);
-    const userRole: PlayerRole = h.onlineInfo
-      ? h.onlineInfo.localRole
-      : h.mode === 'campaign_p1'
-        ? 'p1'
-        : 'p2';
-    const userStep = userRole === 'p1' ? h.p1Step : h.p2Step;
-    const userCombo = userRole === 'p1' ? h.p1Combo : h.p2Combo;
-    const userWeapon = userRole === 'p1' ? h.p1Weapon : h.p2Weapon;
-    const slingCd = userRole === 'p1' ? h.p1SlingCdRatio : h.p2SlingCdRatio;
-    const piercingCd = userRole === 'p1' ? h.p1PiercingCdRatio : h.p2PiercingCdRatio;
-    const userItems = userRole === 'p1' ? h.p1Items : h.p2Items;
-    const itemCd = userRole === 'p1' ? h.p1ItemCdRatio : h.p2ItemCdRatio;
-    const userSmoked = userRole === 'p1' ? h.p1Smoked : h.p2Smoked;
-    const nextHint = userRole === 'p1' ? h.nextTurnHintP1 : h.nextTurnHintP2;
-
-    const toPct = (step: number) =>
-      Math.max(0, Math.min(100, ((step + 10) / (h.stage.targetSteps + 10)) * 100));
-
-    const chaserMarkers = h.chaserSteps
-      .map(
-        (st) =>
-          `<div class="gauge-marker marker-chaser ${h.chaserEnraged ? 'enraged' : ''}" style="bottom:${toPct(st)}%" title="하단 추격 몹">👹</div>`
-      )
-      .join('');
-
-    const descenderMarkers = h.descenderSteps
-      .map(
-        (d) =>
-          `<div class="gauge-marker ${d.isBoss ? 'marker-boss' : 'marker-descender'}" style="bottom:${toPct(d.step)}%">${d.isBoss ? '👑' : '▼'}</div>`
-      )
-      .join('');
-
-    const trapMarkers = h.trapSteps
-      .map((t) => `<div class="gauge-marker marker-trap" style="bottom:${toPct(t.step)}%"></div>`)
-      .join('');
-
-    const gapP1P2 = h.p1Alive ? Math.max(0, h.p2Step - h.p1Step) : -1;
-    const topChaser = Math.max(...h.chaserSteps, -18);
-    const gapChaser = Math.max(0, (h.p1Alive ? Math.min(h.p1Step, h.p2Step) : h.p2Step) - topChaser);
-
-    const shields = Array.from({ length: h.p2MaxShieldHp }, (_, idx) =>
-      idx < h.p2ShieldHp ? '🛡️' : '🖤'
-    ).join('');
-
-    const bossHtml = h.activeBoss
-      ? `
-        <div class="boss-bar-wrap ${h.activeBoss.charging ? 'charging' : ''}">
-          <div class="boss-bar-title">
-            <span>👑 ${h.activeBoss.name} ${h.activeBoss.charging ? '⚡ 돌진 주의!' : ''}</span>
-            <span>HP ${h.activeBoss.hp}/${h.activeBoss.maxHp} ${h.activeBoss.shield > 0 ? `· 🛡️ ${h.activeBoss.shield}` : ''}</span>
-          </div>
-          ${
-            h.activeBoss.maxShield > 0
-              ? `<div class="bar-track" style="height:6px;"><div class="bar-fill-shield" style="width:${(h.activeBoss.shield / h.activeBoss.maxShield) * 100}%"></div></div>`
-              : ''
-          }
-          <div class="bar-track"><div class="bar-fill-hp" style="width:${(h.activeBoss.hp / h.activeBoss.maxHp) * 100}%"></div></div>
-        </div>
-      `
-      : '';
-
-    const tut = h.tutorial ?? null;
-    const tutInstruction = tut
-      ? this.isMobile && tut.touchInstruction
-        ? tut.touchInstruction
-        : tut.instruction
-      : '';
-    const tutHint = tut
-      ? this.isMobile && tut.touchHint
-        ? tut.touchHint
-        : tut.keyHint
-      : '';
-    const tutHintIcon = tut ? (this.isMobile ? (tut.stepIndex === 4 ? '🏔️' : '👆') : '⌨️') : '';
-    const tutorialCardHtml = tut
-      ? `
-        <div class="tutorial-hud-card">
-          <div class="tutorial-hud-top">
-            <span class="tutorial-step-badge">🎓 ${tut.role === 'p2' ? '선두(P2)' : '추격자(P1)'} · ${tut.stepIndex + 1}/${tut.totalSteps}</span>
-            <span class="tutorial-progress-pill">${escapeHtml(tut.progressText)}</span>
-          </div>
-          <div class="tutorial-pips">
-            ${Array.from({ length: tut.totalSteps }, (_, idx) => {
-              const cls = idx < tut.stepIndex ? 'done' : idx === tut.stepIndex ? 'current' : '';
-              return `<div class="tutorial-pip ${cls}"></div>`;
-            }).join('')}
-          </div>
-          <div class="tutorial-hud-title">${escapeHtml(tut.title)}</div>
-          <div class="tutorial-hud-desc">${escapeHtml(tutInstruction)}</div>
-          <div class="tutorial-key-row">
-            <span>${tutHintIcon} ${escapeHtml(tutHint)}</span>
-            ${tut.justCompletedBanner ? `<span class="tutorial-cleared-pill">${escapeHtml(tut.justCompletedBanner)}</span>` : ''}
-          </div>
-        </div>
-      `
-      : '';
-
-    const bannerHtml =
-      h.bannerText && !tut
-        ? `<div class="banner-toast ${h.bannerTone}">${escapeHtml(h.bannerText)}</div>`
-        : '';
-
-    const smokeOverlay = is2PSplit
-      ? `
-        ${h.p1Smoked ? `<div class="smoke-curtain left-half">💨 연막 시야 차단!</div>` : ''}
-        ${h.p2Smoked ? `<div class="smoke-curtain right-half">💨 연막 시야 차단!</div>` : ''}
-      `
-      : userSmoked
-        ? `<div class="smoke-curtain">💨 연막탄 피격 — 방향 표시 차단!</div>`
-        : '';
-
-    const pauseModal =
-      h.paused && !isOnline
-        ? `
-          <div class="modal-backdrop">
-            <div class="modal-box narrow">
-              <div class="modal-header">
-                <div class="modal-title">⏸️ 일시정지</div>
-              </div>
-              <p style="font-size:13.5px; color:#cbd5e1; margin-bottom:14px;">${h.stage.phaseTag} — ${h.stage.name}</p>
-              <div class="modal-actions">
-                <button class="cta-start" data-action="resume">▶ 계속하기${this.isMobile ? '' : ' (ESC)'}</button>
-                <button class="glass-btn" data-action="retry">🔄 스테이지 재시작</button>
-                <button class="glass-btn" data-action="return-menu">🏠 메뉴로 나가기</button>
-              </div>
-            </div>
-          </div>
-        `
-        : '';
-
-    const bottomArea = is2PSplit
-      ? `
-        <div class="split-divider"></div>
-        <div class="split-pane-hud left">
-          <div class="split-badge" style="border-color:#f97316;">
-            <span>🔥 P1 추격자 · ${h.p1Step}/${h.stage.targetSteps}</span>
-            <span>콤보 ${h.p1Combo}</span>
-            <span>${h.p1Weapon === 'piercing' ? '⚡관통' : '🪨돌팔매'}</span>
-            <span>아이템: ${h.p1Items.map((it) => itemMeta(it).icon).join(' ')}</span>
-          </div>
-          <div class="split-badge" style="font-size:11px; color:#cbd5e1;">
-            <kbd>A</kbd> 전환 · <kbd>D</kbd> 오르기 · <kbd>W</kbd> 요격 · <kbd>Q</kbd> 무기 · <kbd>S</kbd> 아이템
-            ${!h.p1Smoked ? `· 다음: <strong style="color:#fb923c">${h.nextTurnHintP1 === 'turn' ? '방향 전환(A)' : '오르기(D)'}</strong>` : '· 다음: ???'}
-          </div>
-        </div>
-        <div class="split-pane-hud right">
-          <div class="split-badge" style="border-color:#38bdf8;">
-            <span>🚀 P2 선두 · ${h.p2Step}/${h.stage.targetSteps}</span>
-            <span>콤보 ${h.p2Combo}</span>
-            <span>${shields}</span>
-            <span>${h.p2Weapon === 'piercing' ? '⚡관통' : '🪨돌팔매'}</span>
-            <span>아이템: ${h.p2Items.map((it) => itemMeta(it).icon).join(' ')}</span>
-          </div>
-          <div class="split-badge" style="font-size:11px; color:#cbd5e1;">
-            <kbd>←</kbd> 전환 · <kbd>→</kbd> 오르기 · <kbd>↑</kbd> 요격 · <kbd>M</kbd> 무기 · <kbd>↓</kbd> 아이템
-            ${!h.p2Smoked ? `· 다음: <strong style="color:#38bdf8">${h.nextTurnHintP2 === 'turn' ? '방향 전환(←)' : '오르기(→)'}</strong>` : '· 다음: ???'}
-          </div>
-        </div>
-      `
-      : `
-        <div class="hud-bottom">
-          <div class="loadout-panel">
-            <button class="weapon-box ${userWeapon === 'sling' ? 'active' : ''}" data-action="switch-weapon" title="무기 전환${this.isMobile ? '' : ' (Q)'}">
-              ${this.isMobile ? '' : '<span class="slot-key">Q</span>'}
-              <div class="slot-icon">☄️</div>
-              <div class="slot-label">돌팔매</div>
-              ${slingCd > 0.01 ? `<div class="cd-mask" style="transform:scaleY(${slingCd})"></div>` : ''}
-            </button>
-            <button class="weapon-box ${userWeapon === 'piercing' ? 'active' : ''} ${tut?.highlight === 'weapon' ? 'tutorial-focus' : ''}" data-action="switch-weapon" title="무기 전환${this.isMobile ? '' : ' (Q)'}">
-              ${this.isMobile ? '' : '<span class="slot-key">Q</span>'}
-              <div class="slot-icon">⚡</div>
-              <div class="slot-label">관통 화살</div>
-              ${piercingCd > 0.01 ? `<div class="cd-mask" style="transform:scaleY(${piercingCd})"></div>` : ''}
-            </button>
-            ${userItems
-              .map((it, idx) => {
-                const m = itemMeta(it);
-                const focusItem = Boolean(it && tut?.highlight === 'item' && idx === 0);
-                return `
-                  <button class="item-slot ${it ? 'ready' : ''} ${focusItem ? 'tutorial-focus' : ''}" data-use-slot="${idx}">
-                    ${this.isMobile ? '' : `<span class="slot-key">${idx + 1}</span>`}
-                    <div class="slot-icon">${m.icon}</div>
-                    <div class="slot-label">${m.name}</div>
-                    ${it && itemCd > 0.01 ? `<div class="cd-mask" style="transform:scaleY(${itemCd})"></div>` : ''}
-                  </button>
-                `;
-              })
-              .join('')}
-          </div>
-
-          <div class="action-pad">
-            <button class="step-btn ${!userSmoked && nextHint === 'turn' ? 'hint-glow' : ''} ${!userSmoked && nextHint === 'turn' && tut?.highlight === 'step' ? 'tutorial-focus' : ''}" data-step-btn="turn">
-              <strong>↩ 방향 전환</strong>
-              ${this.isMobile ? '' : '<span>A / ← / Shift</span>'}
-            </button>
-            <button class="step-btn ${!userSmoked && nextHint === 'straight' ? 'hint-glow' : ''} ${!userSmoked && nextHint === 'straight' && tut?.highlight === 'step' ? 'tutorial-focus' : ''}" data-step-btn="straight">
-              <strong>⬆ 오르기</strong>
-              ${this.isMobile ? '' : '<span>D / → / Space</span>'}
-            </button>
-            <button class="step-btn fire-btn ${tut?.highlight === 'fire' ? 'tutorial-focus' : ''}" data-action="fire-weapon">
-              <strong>🎯 요격</strong>
-              ${this.isMobile ? '' : '<span>F / 클릭</span>'}
-            </button>
-          </div>
-        </div>
-      `;
-
-    const onlineBadge = h.onlineInfo
-      ? `
-        <div class="hud-pill" style="border-color:rgba(52,211,153,0.6); color:#d1fae5;">
-          🌐 ${h.onlineInfo.localRole === 'p2' ? '🚀 선두' : '🔥 추격자'} vs ${escapeHtml(h.onlineInfo.opponentName)}
-          ${h.onlineInfo.pingMs !== null ? `<span class="num" style="color:#67e8f9;">${h.onlineInfo.pingMs}ms</span>` : ''}
-        </div>
-      `
-      : '';
-
+  private renderSplitKeys(role: PlayerRole): string {
+    const keys = role === 'p1' ? ['A', 'D', 'W', 'Q', 'S'] : ['←', '→', '↑', 'M', '↓'];
+    const labels = ['전환', '오르기', '요격', '무기', '아이템'];
     return `
-      <div class="hud-root">
-        ${smokeOverlay}
+      <div class="race-keys ${role}">
+        <strong>${role === 'p1' ? 'P1 추격자' : 'P2 선두'}</strong>
+        ${keys.map((key, i) => `<span><kbd>${key}</kbd> ${labels[i]}</span>`).join('')}
+      </div>`;
+  }
+
+  private renderSplitPane(role: PlayerRole): string {
+    return `
+      <div class="split-pane-hud ${role === 'p1' ? 'left' : 'right'}" data-player="${role}">
+        <div class="split-badge" data-stats></div>
+        ${this.renderSplitKeys(role)}
+      </div>`;
+  }
+
+  /** Match controls stay mounted while the clock, steps and cooldowns change. */
+  private renderHud(h: HudSnapshot): string {
+    const split = h.mode === 'versus_2p';
+    const role: PlayerRole = h.onlineInfo?.localRole ?? (h.mode === 'campaign_p1' ? 'p1' : 'p2');
+    const items = role === 'p1' ? h.p1Items : h.p2Items;
+    const pause = h.paused && !h.onlineInfo;
+    const control = (key: string, icon: string, label: string, attributes: string) => `
+      <button ${attributes}>
+        ${this.isMobile ? '' : `<span class="slot-key">${key}</span>`}
+        <span class="slot-icon" aria-hidden="true">${icon}</span><span class="slot-label">${label}</span>
+        <span class="cd-mask" hidden></span>
+      </button>`;
+    return `
+      <div class="hud-root" data-role="${split ? 'split' : role}">
+        ${split ? `
+          <div class="split-divider"></div>
+          <div class="smoke-curtain left-half" hidden>연막탄 · 방향 표시 차단</div>
+          <div class="smoke-curtain right-half" hidden>연막탄 · 방향 표시 차단</div>`
+          : '<div class="smoke-curtain" hidden>연막탄 · 방향 표시 차단</div>'}
         <div class="hud-top">
           <div class="hud-pill-group">
-            ${onlineBadge}
-            <div class="hud-pill">${this.isMobile ? `ST ${h.stage.id}` : `${h.stage.phaseTag} · ${h.stage.name}`}</div>
-            ${
-              !is2PSplit
-                ? `
-                  <div class="hud-pill">🏔️ ${this.isMobile ? '' : '고도 '}<span class="num">${userStep}/${h.stage.targetSteps}</span></div>
-                  <div class="hud-pill combo-pill">⚡ <span class="num">${userCombo}</span></div>
-                  ${h.stage.descender.enabled && userRole === 'p2' ? `<div class="hud-pill"><span class="shield-hearts">${shields}</span></div>` : ''}
-                `
-                : `<div class="hud-pill">⚔️ P1 vs P2 분할화면 대전</div>`
-            }
-            ${this.isMobile ? '' : `<div class="hud-pill">🎯 요격 <span class="num">${h.kills}</span></div>`}
-            <div class="hud-pill">⏱️ <span class="num">${h.elapsedSec.toFixed(1)}s</span></div>
+            <div class="hud-pill stage-pill">${this.isMobile ? `ST ${h.stage.id}` : `STAGE ${h.stage.id} · ${h.stage.isTutorial ? '훈련장' : h.stage.name}`}</div>
+            ${split ? '<div class="hud-pill">P1 vs P2 · 분할 화면</div>' : `
+              <div class="hud-pill altitude">${this.isMobile ? '▲' : '고도'} <span class="num"></span></div>
+              <div class="hud-pill combo-pill"><span class="num"></span> 콤보</div>
+              ${h.stage.descender.enabled && role === 'p2' ? '<div class="hud-pill shield-hearts"></div>' : ''}
+            `}
+            ${this.isMobile ? '' : '<div class="hud-pill kills">요격 <span class="num"></span></div>'}
+            <div class="hud-pill clock"><span class="num"></span></div>
+            ${h.onlineInfo ? '<div class="hud-pill network"></div>' : ''}
           </div>
-
           <div class="hud-pill-group pointer-auto">
-            ${
-              isOnline
-                ? `<button class="glass-btn" data-action="return-menu">${this.isMobile ? '🚪 나가기' : '🚪 로비로 나가기'}</button>`
-                : `<button class="glass-btn" data-action="toggle-pause">${this.isMobile ? '⏸️' : '⏸️ 일시정지'}</button>`
-            }
+            ${h.onlineInfo
+              ? '<button class="glass-btn" data-action="leave-match">로비로</button>'
+              : `<button class="glass-btn" data-action="toggle-pause" aria-label="일시정지" title="일시정지 (P / Esc)">Ⅱ${this.isMobile ? '' : ' 일시정지'}</button>`}
           </div>
         </div>
-
-        ${tutorialCardHtml}
-        ${bossHtml}
-        ${bannerHtml}
-
-        <div class="chase-gauge ${is2PSplit ? 'centered' : ''}">
-          <div class="gauge-summit">🏁 ${h.stage.targetSteps}</div>
-          <div class="gauge-track">
-            ${trapMarkers}
-            ${chaserMarkers}
-            ${descenderMarkers}
-            ${h.p1Alive ? `<div class="gauge-marker marker-p1" style="bottom:${toPct(h.p1Step)}%">P1</div>` : ''}
-            <div class="gauge-marker marker-p2" style="bottom:${toPct(h.p2Step)}%">P2</div>
-          </div>
-          <div class="gauge-gap">
-            ${gapP1P2 >= 0 ? `격차 ${gapP1P2}칸` : 'P1 탈락'}<br />
-            몹 -${gapChaser}칸
-          </div>
+        <div data-hud="tutorial"></div>
+        <div data-hud="boss"></div>
+        <div data-hud="banner"></div>
+        <div class="chase-gauge ${split ? 'centered' : ''}">
+          <div class="gauge-summit">⚑ ${h.stage.targetSteps}</div>
+          <div class="gauge-track"></div>
+          <div class="gauge-gap"></div>
         </div>
+        ${split ? this.renderSplitPane('p1') + this.renderSplitPane('p2') : `
+        <div class="hud-bottom">
+          <div class="loadout-panel">
+            ${control('Q', '☄️', '돌팔매', 'class="weapon-box" data-action="switch-weapon" data-weapon="sling"')}
+            ${control('Q', '⚡', '관통 화살', 'class="weapon-box" data-action="switch-weapon" data-weapon="piercing"')}
+            ${items.map((_, i) => control(String(i+1), '·', '비어있음', `class="item-slot" data-use-slot="${i}"`)).join('')}
+          </div>
+          <div class="action-pad">
+            <div class="route" data-hud="route"></div>
+            <button class="step-btn" data-step-btn="turn"><strong>↶ 방향 전환</strong>${this.isMobile ? '' : '<span>A / ← / Shift</span>'}</button>
+            <button class="step-btn" data-step-btn="straight"><strong>↑ 오르기</strong>${this.isMobile ? '' : '<span>D / → / Space</span>'}</button>
+            <button class="step-btn fire-btn" data-action="fire-weapon"><strong>◎ 요격</strong>${this.isMobile ? '' : '<span>F / 클릭</span>'}</button>
+          </div>
+        </div>`}
+        ${pause ? `
+          <div class="modal-backdrop">
+            <div class="modal-box narrow" role="dialog" aria-label="일시정지">
+              <div class="modal-header"><div class="modal-title">일시정지</div></div>
+              <p>${h.stage.phaseTag} · ${h.stage.name}</p>
+              <div class="modal-actions">
+                <button class="cta-start" data-action="resume">계속하기</button>
+                <button class="glass-btn" data-action="retry">스테이지 재시작</button>
+                <button class="glass-btn" data-action="return-menu">메뉴로 나가기</button>
+              </div>
+            </div>
+          </div>` : ''}
+      </div>`;
+  }
 
-        ${bottomArea}
-        ${pauseModal}
-      </div>
-    `;
+  private splitStats(h: HudSnapshot, role: PlayerRole): string {
+    const p1 = role === 'p1';
+    const step = p1 ? h.p1Step : h.p2Step;
+    const items = p1 ? h.p1Items : h.p2Items;
+    const weapon = p1 ? h.p1Weapon : h.p2Weapon;
+    const smoked = p1 ? h.p1Smoked : h.p2Smoked;
+    const stunned = p1 ? h.p1Stunned : h.p2Stunned;
+    const slowed = p1 ? h.p1Slowed : h.p2Slowed;
+    const turn = (p1 ? h.nextTurnHintP1 : h.nextTurnHintP2) === 'turn';
+    const next = turn ? `↶ 전환 (${p1 ? 'A' : '←'})` : `↑ 오르기 (${p1 ? 'D' : '→'})`;
+    return `
+      <span>${step}/${h.stage.targetSteps}칸</span>
+      <span>${p1 ? h.p1Combo : h.p2Combo} 콤보</span>
+      ${!p1 && h.stage.descender.enabled ? `<span>🛡️ ${h.p2ShieldHp}/${h.p2MaxShieldHp}</span>` : ''}
+      <span>${weapon === 'piercing' ? '관통 화살' : '돌팔매'}</span>
+      <span>아이템 ${items.map(it => itemMeta(it).icon).join(' ')}</span>
+      <strong>${smoked ? '연막' : `${stunned ? '휘청!' : slowed ? '빙판' : '다음'} ${next}`}</strong>`;
+  }
+
+  private readonly fragments = new WeakMap<HTMLElement, string>();
+
+  private patchHud(h: HudSnapshot): void {
+    const hud = this.root.querySelector<HTMLElement>('.hud-root');
+    if (!hud) return;
+    const get = (selector: string) => hud.querySelector<HTMLElement>(selector)!;
+    const text = (el: HTMLElement, value: string) => {
+      if (el.textContent !== value) el.textContent = value;
+    };
+    const section = (selector: string, html: string) => {
+      const el = get(selector);
+      if (this.fragments.get(el) === html) return;
+      this.fragments.set(el, html);
+      el.innerHTML = html;
+    };
+    const chasing = hud.dataset.role === 'p1';
+    const step = chasing ? h.p1Step : h.p2Step;
+    const weapon = chasing ? h.p1Weapon : h.p2Weapon;
+    const smoked = chasing ? h.p1Smoked : h.p2Smoked;
+    const stunned = chasing ? h.p1Stunned : h.p2Stunned;
+    const slowed = chasing ? h.p1Slowed : h.p2Slowed;
+    const hint = chasing ? h.nextTurnHintP1 : h.nextTurnHintP2;
+    const tut = h.tutorial;
+    const shooting = tut?.highlight === 'fire';
+    const highlightRoute = !tut || tut.highlight === 'step';
+    const correction = tut?.missedStep && highlightRoute && !smoked
+      ? hint === 'turn' ? '길이 꺾였어요. 방향 전환을 눌러 보세요.' : '이번 칸은 직진이에요. 오르기를 눌러 보세요.'
+      : '';
+    const split = h.mode === 'versus_2p';
+    if (split) {
+      get('.smoke-curtain.left-half').hidden = !h.p1Smoked;
+      get('.smoke-curtain.right-half').hidden = !h.p2Smoked;
+      section('[data-player="p1"] [data-stats]', this.splitStats(h, 'p1'));
+      section('[data-player="p2"] [data-stats]', this.splitStats(h, 'p2'));
+    } else {
+      get('.smoke-curtain').hidden = !smoked;
+      text(get('.altitude .num'), `${step}/${h.stage.targetSteps}`);
+      text(get('.combo-pill .num'), String(chasing ? h.p1Combo : h.p2Combo));
+    }
+    text(get('.clock .num'), h.elapsedSec.toFixed(1) + 's');
+    if (!this.isMobile) text(get('.kills .num'), String(h.kills));
+    if (!split && h.stage.descender.enabled && !chasing) {
+      text(get('.shield-hearts'), `🛡️ ${h.p2ShieldHp}/${h.p2MaxShieldHp}`);
+    }
+    if (h.onlineInfo) {
+      const { opponentName, pingMs } = h.onlineInfo;
+      text(get('.network'), `${chasing ? '추격자' : '선두'} vs ${opponentName}${pingMs === null ? '' : ' · ' + pingMs + 'ms'}`);
+    }
+    section('[data-hud="tutorial"]', tut ? `
+      <div class="tutorial-hud-card">
+        <div class="tutorial-hud-top">
+          <span class="tutorial-step-badge">${chasing ? '추격자 P1' : '선두 P2'} · ${tut.stepIndex + 1}/${tut.totalSteps}</span>
+          <span class="tutorial-progress-pill">${escapeHtml(tut.progressText)}</span>
+        </div>
+        <div class="tutorial-pips">
+          ${Array.from({length: tut.totalSteps}, (_, i) => `<div class="tutorial-pip ${i < tut.stepIndex ? 'done' : i === tut.stepIndex ? 'current' : ''}"></div>`).join('')}
+        </div>
+        <div class="tutorial-hud-title">${escapeHtml(tut.title)}</div>
+        ${tut.justCompletedBanner ? `<span class="sr" role="status">${escapeHtml(tut.justCompletedBanner)}</span>` : ''}
+        <div class="tutorial-hud-desc"${correction ? ' role="status"' : ''}>${escapeHtml(correction || (this.isMobile && tut.touchInstruction ? tut.touchInstruction : tut.instruction))}</div>
+        ${this.isMobile ? '' : `<div class="tutorial-key-row">${escapeHtml(tut.keyHint)}</div>`}
+      </div>` : '');
+    const boss = h.activeBoss;
+    section('[data-hud="boss"]', boss ? `
+      <div class="boss-bar-wrap ${boss.charging ? 'charging' : ''}">
+        <div class="boss-bar-title">
+          <span>${escapeHtml(boss.name)} ${boss.charging ? '⚡ 돌진 주의!' : ''}</span>
+          <span>HP ${boss.hp}/${boss.maxHp} ${boss.shield > 0 ? `· 🛡️ ${boss.shield}` : ''}</span>
+        </div>
+        ${boss.maxShield > 0 ? `<div class="bar-track"><div class="bar-fill-shield" style="width:${100 * boss.shield / boss.maxShield}%"></div></div>` : ''}
+        <div class="bar-track"><div class="bar-fill-hp" style="width:${100 * boss.hp / boss.maxHp}%"></div></div>
+      </div>` : '');
+    section('[data-hud="banner"]', h.bannerText && !tut
+      ? `<div class="banner-toast ${h.bannerTone}">${escapeHtml(h.bannerText)}</div>` : '');
+    const marker = (type: string, position: number, label: string) => {
+      const pct = Math.max(0, Math.min(100, (position + 10) / (h.stage.targetSteps + 10) * 100));
+      return `<div class="gauge-marker marker-${type}" style="bottom:${pct}%">${label}</div>`;
+    };
+    section('.gauge-track', [
+      ...h.trapSteps.map(t => marker('trap', t.step, '')),
+      ...h.chaserSteps.map(st => marker(h.chaserEnraged ? 'chaser enraged' : 'chaser', st, '▼')),
+      ...h.descenderSteps.map(d => d.isBoss ? marker('boss', d.step, '♛') : marker('descender', d.step, '▼')),
+      h.p1Alive ? marker('p1', h.p1Step, 'P1') : '', marker('p2', h.p2Step, 'P2'),
+    ].join(''));
+    const gap = Math.max(0, h.p2Step - h.p1Step);
+    const nearestStep = split && h.p1Alive ? Math.min(h.p1Step, h.p2Step) : step;
+    const mobGap = Math.max(0, nearestStep - Math.max(-18, ...h.chaserSteps));
+    section('.gauge-gap', `${h.p1Alive ? `격차 ${gap}칸` : 'P1 탈락'}<br>적 -${mobGap}칸`);
+
+    if (split) return;
+
+    // 캠페인에서는 보이는 세 계단을 미리 읽는다. 연막·온라인의 방향 제한은 그대로 둔다.
+    const route = h.route ?? [hint];
+    const routeKeys = route.map((turn, i) => {
+      const key = turn === 'turn' ? '↶' : '↑';
+      return `<b class="${turn}">${key}${this.isMobile || i > 0 ? '' : turn === 'turn' ? ' A' : ' D'}</b>`;
+    }).join('');
+    const status = stunned ? '휘청!' : slowed ? '빙판' : '다음';
+    section('[data-hud="route"]', smoked || !highlightRoute ? '' : `<span class="${stunned ? 'stunned' : ''}">${status}</span>${routeKeys}`);
+    for (const action of ['straight', 'turn']) {
+      const btn = get(`[data-step-btn="${action}"]`);
+      btn.classList.toggle('hint-glow', !smoked && highlightRoute && hint === action);
+      btn.classList.toggle('tutorial-focus', !smoked && hint === action && tut?.highlight === 'step');
+    }
+    const cooldown = (btn: HTMLElement, ratio: number) => {
+      const mask = btn.querySelector<HTMLElement>('.cd-mask')!;
+      mask.hidden = ratio <= 0.01;
+      if (!mask.hidden) mask.style.transform = `scaleY(${ratio})`;
+    };
+    const sling = chasing ? h.p1SlingCdRatio : h.p2SlingCdRatio;
+    const piercing = chasing ? h.p1PiercingCdRatio : h.p2PiercingCdRatio;
+    for (const name of ['sling', 'piercing']) {
+      const btn = get(`[data-weapon="${name}"]`);
+      btn.classList.toggle('active', weapon === name);
+      if (btn.getAttribute('aria-pressed') !== String(weapon === name)) btn.setAttribute('aria-pressed', String(weapon === name));
+      btn.classList.toggle('tutorial-focus', name === 'piercing' && tut?.highlight === 'weapon');
+      cooldown(btn, name === 'sling' ? sling : piercing);
+    }
+    const fire = get('[data-action="fire-weapon"]');
+    const reloading = (weapon === 'sling' ? sling : piercing) > 0.01;
+    fire.classList.toggle('tutorial-focus', shooting && !reloading);
+    fire.classList.toggle('reloading', reloading);
+    text(fire.querySelector('strong')!, reloading ? '재장전' : '◎ 요격');
+    const items = chasing ? h.p1Items : h.p2Items;
+    items.forEach((it, i) => {
+      const btn = get(`[data-use-slot="${i}"]`);
+      const meta = itemMeta(it);
+      text(btn.querySelector('.slot-icon')!, meta.icon);
+      text(btn.querySelector('.slot-label')!, meta.name);
+      btn.classList.toggle('ready', !!it);
+      btn.classList.toggle('tutorial-focus', !!it && i === 0 && tut?.highlight === 'item');
+      cooldown(btn, !it ? 0 : chasing ? h.p1ItemCdRatio : h.p2ItemCdRatio);
+    });
   }
 
   private renderMobileShopModal(): string {
@@ -1102,28 +833,20 @@ export class UIManager {
   }
 
   private renderResultModal(s: MatchSummary): string {
-    const isOnline = s.mode === 'online_p2p';
     const nextStage = this.stages.find((st) => st.id === s.stageId + 1);
-    const canGoNext =
-      !isOnline && nextStage && (s.mode === 'versus_2p' || nextStage.id <= this.save.getData().unlockedStage);
-
-    const headline = isOnline
-      ? s.won
-        ? '🏆 온라인 대전 승리!'
-        : '💥 온라인 대전 패배'
-      : s.mode === 'versus_2p'
-        ? s.winner === 'p2'
-          ? '🏆 P2 (선두) 승리!'
-          : '🔥 P1 (추격자) 승리!'
-        : s.won
-          ? '🏆 STAGE CLEAR!'
-          : '💥 추격전 실패';
+    const isOnline = s.mode === 'online_p2p';
+    const split = s.mode === 'versus_2p';
+    const canGoNext = !isOnline && nextStage && (split || nextStage.id <= this.save.getData().unlockedStage);
+    const headline = split
+      ? (s.winner === 'p2' ? '🏆 P2 선두 승리!' : '🏆 P1 추격자 승리!')
+      : isOnline ? (s.won ? '🏆 온라인 대전 승리!' : '💥 온라인 대전 패배')
+      : (s.won ? '🏆 STAGE CLEAR!' : '💥 추격전 실패');
 
     return `
       <div class="modal-backdrop">
         <div class="modal-box narrow">
           <div class="result-banner">
-            <div class="result-status ${s.won ? 'win' : 'lose'}">${headline}</div>
+            <div class="result-status ${split || s.won ? 'win' : 'lose'}">${headline}</div>
             <div style="font-size:14px; color:#e2e8f0;">${escapeHtml(s.reason)}</div>
             ${s.newlyUnlockedStage ? `<div style="margin-top:8px; color:#fde047; font-weight:800; font-size:13px;">🔓 STAGE ${s.newlyUnlockedStage} 해금 완료!</div>` : ''}
           </div>
@@ -1144,7 +867,7 @@ export class UIManager {
           </div>
 
           <div class="reward-rows">
-            <div class="reward-row"><span>기본/대전 골드</span><span>+${Math.max(0, s.goldEarned - s.distanceBonusGold - s.killBonusGold - s.timeBonusGold)} G</span></div>
+            <div class="reward-row"><span>기본 골드</span><span>+${Math.max(0, s.goldEarned - s.distanceBonusGold - s.killBonusGold - s.timeBonusGold)} G</span></div>
             <div class="reward-row"><span>남은 거리 보너스</span><span>+${s.distanceBonusGold} G</span></div>
             <div class="reward-row"><span>몹 요격 보너스</span><span>+${s.killBonusGold} G</span></div>
             <div class="reward-row"><span>클리어 타임 보너스</span><span>+${s.timeBonusGold} G</span></div>
@@ -1154,13 +877,13 @@ export class UIManager {
           <div class="modal-actions">
             ${
               isOnline
-                ? `<button class="cta-start" data-action="return-menu">🌐 공개 로비로 돌아가기</button>`
+                ? '<button class="cta-start" data-action="return-menu">공개 로비로 돌아가기</button>'
                 : canGoNext
                   ? `<button class="cta-start" data-action="next-stage">▶ 다음 스테이지 (STAGE ${nextStage.id})</button>`
                   : `<button class="cta-start" data-action="retry">🔄 다시 도전하기</button>`
             }
             <button class="glass-btn accent-shop" data-action="open-shop">⚒️ 아이템 강화</button>
-            <button class="glass-btn" data-action="return-menu">🏠 스테이지 선택</button>
+            ${isOnline ? '' : '<button class="glass-btn" data-action="return-menu">🏠 스테이지 선택</button>'}
           </div>
         </div>
       </div>
@@ -1168,11 +891,10 @@ export class UIManager {
   }
 
   private getActiveLocalRole(): PlayerRole {
-    if (this.lastHud?.onlineInfo) return this.lastHud.onlineInfo.localRole;
-    return this.selectedMode === 'campaign_p1' ? 'p1' : 'p2';
+    return this.lastHud?.onlineInfo?.localRole ?? (this.selectedMode === 'campaign_p1' ? 'p1' : 'p2');
   }
 
-  private installDelegatedEvents(): void {
+  private installDelegatedEvents(signal?: AbortSignal): void {
     // Track nickname input edits without triggering re-render
     this.root.addEventListener('input', (e) => {
       const el = e.target as HTMLInputElement | null;
@@ -1184,37 +906,17 @@ export class UIManager {
           // ignore
         }
       }
-    });
+    }, { signal });
 
-    // Immediate zero-latency pointerdown for step & combat buttons so 20Hz HUD updates never drop taps
-    this.root.addEventListener('pointerdown', (e) => {
-      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(
-        '[data-step-btn], [data-use-slot], [data-action="fire-weapon"], [data-action="switch-weapon"]'
-      );
-      if (!target) return;
-      e.preventDefault();
-      const role = this.getActiveLocalRole();
+    // 터치는 누르는 순간, 키보드 버튼은 click으로 처리한다.
+    this.root.addEventListener('pointerdown', (event) => {
+      if (event.button === 0 && this.handleControl(event.target as Element)) event.preventDefault();
+    }, { signal });
 
-      if (target.dataset.stepBtn) {
-        this.actions.onStep(role, target.dataset.stepBtn as 'straight' | 'turn');
-        return;
-      }
-      if (target.dataset.useSlot !== undefined) {
-        this.actions.onUseItem(role, Number(target.dataset.useSlot));
-        return;
-      }
-      if (target.dataset.action === 'fire-weapon') {
-        this.actions.onAttack(role);
-        return;
-      }
-      if (target.dataset.action === 'switch-weapon') {
-        this.actions.onSwitchWeapon(role);
-      }
-    });
-
-    // Standard delegated clicks for menus, online lobby, shop, pause, and result dialogs
+    // Menus, shop, pause and result dialogs
     this.root.addEventListener('click', (e) => {
       const rawTarget = e.target as HTMLElement | null;
+      if (e.detail === 0 && rawTarget && this.handleControl(rawTarget)) return;
       if (rawTarget?.dataset.shopBackdrop === '1') {
         this.openShop(false);
         return;
@@ -1234,18 +936,10 @@ export class UIManager {
       }
 
       if (target.dataset.mode) {
-        const mode = target.dataset.mode as GameMode;
-        if (this.isMobile && mode === 'versus_2p') return;
-        this.selectedMode = mode;
-        const data = this.save.getData();
-        if (mode === 'campaign_p2' && !data.clearedTutorials.p2) {
-          this.selectedStageId = 0;
-        } else if (mode === 'campaign_p1' && !data.clearedTutorials.p1) {
-          this.selectedStageId = 0;
-        } else if ((mode === 'online_p2p' || mode === 'versus_2p') && this.selectedStageId === 0) {
-          this.selectedStageId = 1;
-        }
-        this.actions.onSelectMode(mode);
+        const mode = target.dataset.mode;
+        if (mode !== 'campaign_p2' && mode !== 'campaign_p1' && mode !== 'online_p2p' && mode !== 'versus_2p') return;
+        if (mode === 'versus_2p' && this.isMobile) return;
+        this.selectMode(mode);
         this.render();
         return;
       }
@@ -1273,7 +967,8 @@ export class UIManager {
       if (!act) return;
       switch (act) {
         case 'start-match':
-          this.actions.onStartMatch(this.selectedStageId, this.selectedMode);
+        case 'retry':
+          if (this.selectedMode !== 'online_p2p') this.actions.onStartMatch(this.selectedStageId, this.selectedMode);
           break;
         case 'create-online-room':
           this.actions.onCreateOnlineRoom(this.nickname, this.selectedStageId, this.preferredHostRole);
@@ -1290,14 +985,11 @@ export class UIManager {
         case 'toggle-mute':
           this.actions.onToggleMute();
           break;
-        case 'toggle-pause':
         case 'resume':
           this.actions.onTogglePause();
           break;
-        case 'retry':
-          this.actions.onStartMatch(this.selectedStageId, this.selectedMode);
-          break;
         case 'next-stage': {
+          if (this.selectedMode === 'online_p2p') break;
           const maxId = Math.max(...this.stages.map((st) => st.id));
           this.selectedStageId = Math.min(maxId, this.selectedStageId + 1);
           this.actions.onStartMatch(this.selectedStageId, this.selectedMode);
@@ -1312,6 +1004,24 @@ export class UIManager {
           }
           break;
       }
-    });
+    }, { signal });
+  }
+
+  private handleControl(element: Element): boolean {
+    const button = element.closest<HTMLButtonElement>(
+      '[data-step-btn], [data-use-slot], [data-action="fire-weapon"], [data-action="switch-weapon"], [data-action="toggle-pause"], [data-action="leave-match"]',
+    );
+    if (!button) return false;
+    const { stepBtn, useSlot, action } = button.dataset;
+    const role = this.getActiveLocalRole();
+    if (stepBtn === 'straight' || stepBtn === 'turn') this.actions.onStep(role, stepBtn);
+    else if (useSlot !== undefined) this.actions.onUseItem(role, Number(useSlot));
+    else if (action === 'fire-weapon') this.actions.onAttack(role);
+    else if (action === 'switch-weapon') {
+      if (button.getAttribute('aria-pressed') !== 'true') this.actions.onSwitchWeapon(role);
+    }
+    else if (action === 'toggle-pause') this.actions.onTogglePause();
+    else if (action === 'leave-match') this.actions.onReturnMenu();
+    return true;
   }
 }

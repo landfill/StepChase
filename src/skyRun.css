@@ -1,0 +1,106 @@
+.sky-run .sky-head, .sky-run .sky-status, .sky-run .sky-pad, .sky-run .sky-stop {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sky-run .sky-head {
+  inset: max(12px, 2cqh) clamp(10px, 3cqw, 36px) auto;
+  justify-content: space-between;
+}
+.sky-run .sky-title {
+  margin-right: auto;
+  font: 900 clamp(14px, 4.3cqw, 27px) Orbitron,sans-serif;
+  letter-spacing: -.05em;
+  text-shadow: 0 3px #293956;
+}
+.sky-run .sky-title em, .sky-run .sky-title b { color: #ffd46d; }
+.sky-run .sky-title b { font-size: .75em; color: #88ffed; }
+.sky-run .sky-title small {
+  display: block;
+  font: 500 12px 'Noto Sans KR',sans-serif;
+  letter-spacing: 0;
+  color: #c6d8ff;
+  margin-top: 4px;
+}
+.stepchase.sky-run button {
+  font-size: clamp(12px, 2.4cqw, 14px);
+  background: #151f42;
+  border: 1px solid #9ab7e780;
+  padding: 8px 11px;
+  border-radius: 10px;
+  font-weight: 700;
+  min-height: 38px;
+}
+.sky-run button:focus-visible { outline: 3px solid white; outline-offset: 3px; }
+.sky-run .sky-status, .sky-run .sky-pad {
+  left: 50%;
+  translate: -50% 0;
+  width: min(92%,450px);
+  font-size: clamp(13px, 2.1cqh, 17px);
+  font-weight: 700;
+}
+.sky-run .sky-status {
+  top: max(71px,11cqh);
+  background: #131a3ad9;
+  border-radius: 16px;
+  padding: 9px 15px 14px;
+  flex-direction: column;
+}
+.sky-run .sky-status > div {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+}
+.sky-run .sky-status strong { font-size: 1.5em; color: #97fff1; }
+.sky-run [data-sky=best] { color: #ffdc8b; }
+.sky-run .sky-track { height: 9px; background: #3e4166; border-radius: 7px; }
+.sky-run .sky-track i { width: 100%; height: 100%; transform-origin: left; background: #72eddf; border-radius: inherit; }
+.sky-run .sky-track .low { background: #ff7256; }
+.sky-run .sky-pad {
+  bottom: max(17px, 3.2cqh, env(safe-area-inset-bottom));
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+.sky-run .sky-pad p {
+  flex-basis: 100%;
+  text-align: center;
+  padding: 8px;
+  background: #161d40de;
+  border-radius: 10px;
+}
+.stepchase.sky-run .sky-pad button, .stepchase.sky-run .sky-stop button {
+  flex: 1;
+  font-size: clamp(17px, 3.5cqh, 23px);
+  min-height: clamp(54px, 9cqh, 72px);
+  border-width: 2px;
+  border-radius: 15px;
+  box-shadow: 0 5px #0b1129;
+}
+.sky-run kbd { font: 700 13px Orbitron,sans-serif; opacity: .75; }
+.stepchase.sky-run .sky-pad .lit, .stepchase.sky-run .sky-stop button {
+  background: #8dffef;
+  border-color: #ddfff4;
+  color: #0b2941;
+  box-shadow: 0 5px #238b97;
+}
+.sky-run .sky-pad button:active { translate: 0 3px; }
+.sky-run .sky-stop { inset: 0; background: #0c102a91; justify-content: center; }
+.sky-run .sky-stop div { padding: 28px; background: #101839; border: 2px solid #ffcb6b; border-radius: 18px; text-align: center; }
+.sky-run .sky-stop p { color: #ffdc8b; margin: 10px 0 20px; }
+.sky-run .sky-stop button { width: 100%; }
+@container stepchase (max-height: 490px) {
+  .sky-run .sky-title small, .sky-run kbd { display: none; }
+  .sky-run .sky-head { top: 8px; }
+  .sky-run .sky-title { font-size: 16px; }
+  .sky-run .sky-status { top: 55px; left: 3cqw; width: 27cqw; translate: 0 0; padding: 5px 8px 9px; }
+  .sky-run .sky-status strong { font-size: 16px; }
+  .sky-run [data-sky=combo] { display: none; }
+  .sky-run .sky-pad { width: 95%; justify-content: space-between; gap: 4px; }
+  .sky-run .sky-pad p { order: 1; flex-basis: auto; }
+  .stepchase.sky-run .sky-pad button { flex: 0 0 24%; }
+  .sky-run [data-dir="1"] { order: 2; }
+}
+@media (pointer: coarse) { .sky-run kbd { display: none; } }

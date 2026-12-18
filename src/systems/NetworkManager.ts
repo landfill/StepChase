@@ -15,6 +15,7 @@ import {
   RemoteActionPayload,
 } from '../types/game';
 
+// 원본 배포본과 함께 쓰는 공개 로비. 메시지·규칙을 바꿀 때 두 저장소를 함께 맞춘다.
 const APP_ID = 'stepchase-online-p2p-v1';
 const PUBLIC_LOBBY_ROOM = 'stepchase-public-lobby-v1';
 const TURN_API_ENDPOINT = '/api/turn';
@@ -51,6 +52,10 @@ interface JoinResponse {
   hostName?: string;
 }
 
+const isRole = (value: unknown): value is PlayerRole => value === 'p1' || value === 'p2';
+const isStageId = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+
 export interface NetworkCallbacks {
   onLobbyUpdated: (rooms: LobbyRoomAd[], peerCount: number, connected: boolean) => void;
   onNotice: (message: string, tone: 'info' | 'warn' | 'danger' | 'success') => void;
@@ -71,6 +76,8 @@ export interface NetworkCallbacks {
  */
 export class NetworkManager {
   private callbacks: NetworkCallbacks;
+  private disposed = false;
+  private turnRequest: AbortController | null = null;
 
   // Lobby room state
   private lobbyRoom: Room | null = null;
@@ -111,7 +118,7 @@ export class NetworkManager {
     }
 
     this.turnFetchPromise = (async () => {
-      const controller = new AbortController();
+      const controller = (this.turnRequest = new AbortController());
       const timer = window.setTimeout(() => controller.abort(), TURN_FETCH_TIMEOUT_MS);
       try {
         const res = await fetch(TURN_API_ENDPOINT, {
@@ -130,6 +137,7 @@ export class NetworkManager {
         // Fallback silently to STUN-only when /api/turn is unavailable (e.g., local vite dev)
       } finally {
         window.clearTimeout(timer);
+        this.turnRequest = null;
         this.turnFetchPromise = null;
       }
       return this.turnConfig;
@@ -139,6 +147,7 @@ export class NetworkManager {
   }
 
   async connectLobby(): Promise<void> {
+    if (this.disposed) return;
     if (this.lobbyRoom) {
       this.emitLobby();
       return;
@@ -165,6 +174,7 @@ export class NetworkManager {
 
   private async connectLobbyInternal(): Promise<void> {
     const turnConfig = await this.loadTurnConfig();
+    if (this.disposed) return;
     if (this.lobbyRoom) {
       this.emitLobby();
       return;
@@ -182,6 +192,7 @@ export class NetworkManager {
     this.lobbyRoom = room;
 
     room.onError((err) => {
+      if (this.lobbyRoom !== room) return;
       if (err.code === 'relay-failed') {
         this.callbacks.onNotice('공용 릴레이 연결이 불안정합니다. 잠시 후 다시 시도해 주세요.', 'warn');
       } else if (err.code === 'peer-connect-failed' && !err.turnConfigured) {
@@ -203,24 +214,23 @@ export class NetworkManager {
     });
 
     room.onPeerLeave(({ peerId }) => {
-      if (this.discoveredRooms.delete(peerId)) {
-        this.emitLobby();
-      } else {
-        this.emitLobby();
-      }
+      this.discoveredRooms.delete(peerId);
+      this.emitLobby();
     });
 
     // Receive live room advertisements & automatic removals across the public lobby
     adState.onChange(
       (value, ctx) => {
-        if (ctx.self) return;
-        if (!value || ctx.removed || !ctx.online || value.status !== 'waiting') {
+        if (this.lobbyRoom !== room || ctx.self) return;
+        if (!value || ctx.removed || !ctx.online || value.status !== 'waiting' ||
+          typeof value.roomId !== 'string' || typeof value.hostName !== 'string' ||
+          !isStageId(value.stageId) || !isRole(value.hostRole) || !Number.isFinite(value.createdAt)) {
           this.discoveredRooms.delete(ctx.peerId);
         } else {
           this.discoveredRooms.set(ctx.peerId, {
             roomId: value.roomId,
             hostPeerId: ctx.peerId,
-            hostName: value.hostName,
+            hostName: value.hostName.slice(0, 14),
             stageId: value.stageId,
             hostRole: value.hostRole,
             status: value.status,
@@ -234,7 +244,7 @@ export class NetworkManager {
 
     // Host-side atomic first-come-first-served join lock
     joinRpc.onRequest(async (req) => {
-      if (!this.hostedAd || this.hostedAd.roomId !== req.roomId) {
+      if (!req || !this.hostedAd || this.hostedAd.roomId !== req.roomId) {
         return {
           ok: false,
           reason: 'not_found',
@@ -262,7 +272,7 @@ export class NetworkManager {
         isHost: true,
         localRole: lockedRoom.hostRole,
         stageId: lockedRoom.stageId,
-        opponentName: req.guestName || '도전자',
+        opponentName: (typeof req.guestName === 'string' && req.guestName.slice(0, 14)) || '도전자',
         roomId: lockedRoom.roomId,
       };
 
@@ -281,19 +291,21 @@ export class NetworkManager {
     try {
       await room.ready;
       const self = await room.getSelf();
+      if (this.lobbyRoom !== room) return;
       this.selfLobbyPeerId = self.peerId;
       this.lobbyConnected = true;
       this.emitLobby();
     } catch {
-      this.callbacks.onNotice('공용 로비 연결에 지연이 발생했습니다. 잠시 후 다시 시도해 주세요.', 'warn');
+      if (!this.disposed) this.callbacks.onNotice('공용 로비 연결에 지연이 발생했습니다. 잠시 후 다시 시도해 주세요.', 'warn');
     }
   }
 
   async createPublicRoom(hostName: string, stageId: number, hostRole: PlayerRole): Promise<void> {
+    if (this.disposed || this.hostedAd || this.activeMatch || this.joiningInFlight) return;
     if (!this.lobbyRoom) {
       await this.connectLobby();
     }
-    if (!this.roomAdState) return;
+    if (!this.roomAdState || !this.lobbyConnected) return;
 
     const code = Math.random().toString(36).slice(2, 8).toUpperCase();
     const roomId = `match-${code}-${Date.now().toString(36)}`;
@@ -308,14 +320,21 @@ export class NetworkManager {
     };
     this.hostedAd = ad;
 
-    await this.roomAdState.set({
-      roomId: ad.roomId,
-      hostName: ad.hostName,
-      stageId: ad.stageId,
-      hostRole: ad.hostRole,
-      status: 'waiting',
-      createdAt: ad.createdAt,
-    });
+    try {
+      await this.roomAdState.set({
+        roomId: ad.roomId,
+        hostName: ad.hostName,
+        stageId: ad.stageId,
+        hostRole: ad.hostRole,
+        status: 'waiting',
+        createdAt: ad.createdAt,
+      });
+    } catch {
+      if (this.hostedAd === ad) this.hostedAd = null;
+      if (!this.disposed) this.callbacks.onNotice('방을 만들지 못했습니다. 다시 시도해 주세요.', 'warn');
+      return;
+    }
+    if (this.hostedAd !== ad || this.disposed) return;
 
     this.callbacks.onHostingChanged(ad);
     this.callbacks.onNotice(
@@ -329,26 +348,24 @@ export class NetworkManager {
     if (this.roomAdState) {
       await this.roomAdState.clear().catch(() => {});
     }
-    this.callbacks.onHostingChanged(null);
+    if (!this.disposed) this.callbacks.onHostingChanged(null);
   }
 
   async joinPublicRoom(roomAd: LobbyRoomAd, guestName: string): Promise<void> {
-    if (this.joiningInFlight) return;
+    if (this.disposed || this.joiningInFlight || this.activeMatch) return;
     if (!this.joinRpc || !this.lobbyRoom) {
       this.callbacks.onNotice('로비 연결이 아직 준비되지 않았습니다.', 'warn');
       return;
     }
 
-    // Cancel own hosted room if user decides to join someone else's room
-    if (this.hostedAd) {
-      await this.cancelHostedRoom();
-    }
-
+    const joinRpc = this.joinRpc;
     this.joiningInFlight = true;
     this.callbacks.onNotice(`${roomAd.hostName}님의 방에 참가 요청 중...`, 'info');
 
     try {
-      const res = await this.joinRpc.request(
+      if (this.hostedAd) await this.cancelHostedRoom();
+      if (this.disposed) return;
+      const res = await joinRpc.request(
         {
           roomId: roomAd.roomId,
           guestName: guestName.trim() || '도전자',
@@ -358,13 +375,14 @@ export class NetworkManager {
           timeoutMs: 5500,
         }
       );
+      if (this.disposed) return;
 
-      if (!res.ok || !res.matchRoomId || !res.guestRole) {
+      if (!res?.ok || typeof res.matchRoomId !== 'string' || !isRole(res.guestRole)) {
         // Remove full/closed room from local list immediately and notify user
         this.discoveredRooms.delete(roomAd.hostPeerId);
         this.emitLobby();
         this.callbacks.onNotice(
-          res.message || '이미 다른 사용자가 참가한 방입니다. 목록에서 제거되었습니다.',
+          typeof res?.message === 'string' ? res.message : '이미 다른 사용자가 참가한 방입니다. 목록에서 제거되었습니다.',
           'warn'
         );
         return;
@@ -377,8 +395,8 @@ export class NetworkManager {
       const matchCtx: OnlineMatchContext = {
         isHost: false,
         localRole: res.guestRole,
-        stageId: res.stageId ?? roomAd.stageId,
-        opponentName: res.hostName ?? roomAd.hostName,
+        stageId: isStageId(res.stageId) ? res.stageId : roomAd.stageId,
+        opponentName: typeof res.hostName === 'string' ? res.hostName.slice(0, 14) : roomAd.hostName,
         roomId: res.matchRoomId,
       };
       this.enterMatchRoom(matchCtx);
@@ -386,7 +404,7 @@ export class NetworkManager {
       // Host disconnected or already closed the room -> remove & inform cleanly
       this.discoveredRooms.delete(roomAd.hostPeerId);
       this.emitLobby();
-      this.callbacks.onNotice(
+      if (!this.disposed) this.callbacks.onNotice(
         '이미 다른 사용자가 참가했거나 방장이 방을 나갔습니다. 목록에서 제거되었습니다.',
         'warn'
       );
@@ -396,6 +414,7 @@ export class NetworkManager {
   }
 
   private enterMatchRoom(ctx: OnlineMatchContext): void {
+    if (this.disposed) return;
     this.leaveMatch();
     this.activeMatch = ctx;
     this.opponentPeerId = null;
@@ -413,7 +432,7 @@ export class NetworkManager {
     this.matchRoom = room;
 
     room.onError((err) => {
-      if (err.code === 'peer-connect-failed' && this.activeMatch && !this.opponentPeerId) {
+      if (this.matchRoom === room && err.code === 'peer-connect-failed' && this.activeMatch && !this.opponentPeerId) {
         this.callbacks.onNotice(
           '상대와 P2P 연결을 재시도 중입니다. 방화벽/통신망 상태에 따라 몇 초 걸릴 수 있습니다.',
           'warn'
@@ -425,26 +444,26 @@ export class NetworkManager {
     this.stateAction = room.makeAction<NetStateSnapshot>('g-state');
     this.endAction = room.makeAction<MatchSummary>('g-end');
 
-    this.inputAction.onMessage((payload) => {
-      if (this.activeMatch?.isHost) {
+    this.inputAction.onMessage((payload, { peerId }) => {
+      if (this.matchRoom === room && this.activeMatch?.isHost && peerId === this.opponentPeerId) {
         this.callbacks.onRemoteAction(payload);
       }
     });
 
-    this.stateAction.onMessage((snapshot) => {
-      if (this.activeMatch && !this.activeMatch.isHost) {
+    this.stateAction.onMessage((snapshot, { peerId }) => {
+      if (this.matchRoom === room && this.activeMatch && !this.activeMatch.isHost && peerId === this.opponentPeerId) {
         this.callbacks.onStateSnapshot(snapshot);
       }
     });
 
-    this.endAction.onMessage((summary) => {
-      if (this.activeMatch && !this.activeMatch.isHost) {
+    this.endAction.onMessage((summary, { peerId }) => {
+      if (this.matchRoom === room && this.activeMatch && !this.activeMatch.isHost && peerId === this.opponentPeerId) {
         this.callbacks.onRemoteMatchEnd(summary);
       }
     });
 
     room.onPeerJoin(({ peerId }) => {
-      if (this.opponentPeerId) return;
+      if (this.matchRoom !== room || this.opponentPeerId) return;
       this.opponentPeerId = peerId;
       if (this.connectTimeout !== null) {
         window.clearTimeout(this.connectTimeout);
@@ -456,7 +475,7 @@ export class NetworkManager {
     });
 
     room.onPeerLeave(({ peerId }) => {
-      if (peerId === this.opponentPeerId && this.activeMatch) {
+      if (this.matchRoom === room && peerId === this.opponentPeerId && this.activeMatch) {
         this.opponentPeerId = null;
         this.stopPingLoop();
         this.callbacks.onOpponentDisconnected('상대 플레이어의 연결이 끊어졌습니다.');
@@ -477,10 +496,11 @@ export class NetworkManager {
   private startPingLoop(): void {
     this.stopPingLoop();
     this.pingTimer = window.setInterval(async () => {
-      if (!this.matchRoom || !this.opponentPeerId) return;
+      const { matchRoom, opponentPeerId } = this;
+      if (!matchRoom || !opponentPeerId) return;
       try {
-        const ms = await this.matchRoom.ping(this.opponentPeerId);
-        if (Number.isFinite(ms)) {
+        const ms = await matchRoom.ping(opponentPeerId);
+        if (this.matchRoom === matchRoom && Number.isFinite(ms)) {
           this.callbacks.onPingUpdate(Math.round(ms));
         }
       } catch {
@@ -511,11 +531,7 @@ export class NetworkManager {
     this.endAction.send(summary, { target: this.opponentPeerId }).catch(() => {});
   }
 
-  getActiveMatch(): OnlineMatchContext | null {
-    return this.activeMatch;
-  }
-
-  leaveMatch(): void {
+  leaveMatch(): Promise<void> {
     this.stopPingLoop();
     if (this.connectTimeout !== null) {
       window.clearTimeout(this.connectTimeout);
@@ -527,14 +543,14 @@ export class NetworkManager {
     this.inputAction = null;
     this.stateAction = null;
     this.endAction = null;
-    if (this.matchRoom) {
-      this.matchRoom.leave().catch(() => {});
-      this.matchRoom = null;
-    }
-    this.callbacks.onHostingChanged(null);
+    const room = this.matchRoom;
+    this.matchRoom = null;
+    if (!this.disposed) this.callbacks.onHostingChanged(null);
+    return room?.leave().catch(() => {}) ?? Promise.resolve();
   }
 
   private emitLobby(): void {
+    if (this.disposed) return;
     const rooms = Array.from(this.discoveredRooms.values())
       .filter((r) => r.status === 'waiting')
       .sort((a, b) => b.createdAt - a.createdAt);
@@ -542,11 +558,15 @@ export class NetworkManager {
     this.callbacks.onLobbyUpdated(rooms, peerCount, this.lobbyConnected);
   }
 
-  dispose(): void {
-    this.leaveMatch();
-    if (this.lobbyRoom) {
-      this.lobbyRoom.leave().catch(() => {});
-      this.lobbyRoom = null;
-    }
+  dispose(): Promise<void> {
+    this.disposed = true;
+    this.turnRequest?.abort();
+    const lobby = this.lobbyRoom;
+    this.lobbyRoom = null;
+    this.lobbyConnected = false;
+    this.roomAdState = null;
+    this.joinRpc = null;
+    this.discoveredRooms.clear();
+    return Promise.all([this.leaveMatch(), lobby?.leave().catch(() => {})]).then(() => {});
   }
 }

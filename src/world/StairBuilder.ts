@@ -12,6 +12,7 @@ export class StairBuilder {
   readonly nodes: StairNode[] = [];
   readonly nodeMap = new Map<number, StairNode>();
   private stairMeshes = new Map<number, THREE.Group>();
+  private arches = new Map<number, THREE.Group>();
   private summitGate: THREE.Group | null = null;
   private beaconRing: THREE.Mesh | null = null;
   private time = 0;
@@ -202,7 +203,8 @@ export class StairBuilder {
     const pillarCapGeo = new THREE.CylinderGeometry(0.68, 0.44, 0.44, 14);
     const pillarRingGeo = new THREE.TorusGeometry(0.46, 0.06, 8, 18);
     const corbelGeo = new THREE.CylinderGeometry(0.58, 0.36, 0.32, 12);
-    const edgeGlowGeo = new THREE.CapsuleGeometry(0.036, 0.78, 5, 10);
+    const edgeGlowGeo = new THREE.CapsuleGeometry(0.045, 0.78, 5, 10);
+    const turnBand = new THREE.BoxGeometry(1, 0.095, 0.045);
     edgeGlowGeo.rotateZ(Math.PI / 2);
 
     for (const node of this.nodes) {
@@ -239,6 +241,11 @@ export class StairBuilder {
       // Clean glowing rounded rune trim on turn steps & 10-step milestones for instant readability
       if (node.requiresTurn && node.index > 0 && node.index <= this.stage.targetSteps) {
         const strip = new THREE.Mesh(edgeGlowGeo, turnAccentMat);
+        // A bevel-level stripe stays readable from below the step.
+        const band = new THREE.Mesh(turnBand, turnAccentMat);
+        band.position.set(0, -0.15, node.depth * 0.55);
+        band.scale.x = node.width * 0.78;
+        grp.add(band);
         strip.scale.x = node.width * 0.78;
         strip.position.set(0, 0.015, -node.depth * 0.4);
         grp.add(strip);
@@ -270,8 +277,15 @@ export class StairBuilder {
 
       // Sculpted Curved Classical Temple Arch framing the stairs
       if (node.hasArch) {
+        // Stone landing under the arch feet remains when the runner has passed through.
+        const landing = new THREE.Mesh(geo, pillarMat);
+        landing.position.y = -0.018;
+        landing.scale.set(3.6, 0.28, 0.86);
+        landing.receiveShadow = true;
+        grp.add(landing);
         const arch = this.createStylizedArch(pillarMat, goldTrimMat);
         grp.add(arch);
+        this.arches.set(node.index, arch);
       }
 
       this.group.add(grp);
@@ -393,6 +407,14 @@ export class StairBuilder {
     return gate;
   }
 
+  preview(step: number): ('straight' | 'turn')[] {
+    const route: ('straight' | 'turn')[] = [];
+    for (let i = step + 1; i <= Math.min(step + 3, this.stage.targetSteps); i++) {
+      route.push(this.getNode(i)?.requiresTurn ? 'turn' : 'straight');
+    }
+    return route;
+  }
+
   getNode(index: number): StairNode | undefined {
     return this.nodeMap.get(Math.round(index));
   }
@@ -417,6 +439,11 @@ export class StairBuilder {
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
     return { yaw: n0.yaw + diff * t, nodeA: n0 };
+  }
+
+  /** The view travels through each arch several steps after the runner. Hide only the arches behind them. */
+  setViewStep(step: number): void {
+    for (const [index, arch] of this.arches) arch.visible = index >= step;
   }
 
   update(dt: number, leaderStep: number): void {

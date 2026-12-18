@@ -53,7 +53,8 @@ export function createStoneTextures(baseHex = '#ddd3be'): StoneMaterialSet {
   const bCtx = bumpCanvas.getContext('2d')!;
 
   // Lift stone tint slightly toward warm sunlit temple limestone for cohesive fantasy palette
-  const baseColor = new THREE.Color(baseHex).lerp(new THREE.Color('#efe7d6'), 0.32);
+  // The canvas stores sRGB texels. Three converts these back to linear when sampling.
+  const baseColor = new THREE.Color(baseHex).lerp(new THREE.Color('#efe7d6'), 0.18).convertLinearToSRGB();
   const br = Math.round(baseColor.r * 255);
   const bg = Math.round(baseColor.g * 255);
   const bb = Math.round(baseColor.b * 255);
